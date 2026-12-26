@@ -29,16 +29,6 @@
   <img src="assets/readme/why-pulse-capture.png" alt="Why Pulse Capture?" width="100%" />
 </p>
 
-Most screen recorders copy frames through system RAM, hook game processes with intrusive DLL injection, or drift out of audio sync during long sessions. **Pulse Capture** keeps the entire video pipeline on the GPU in pure Rust — never sending raw frames through the web UI and never injecting into games.
-
-| Capability | Pulse Capture |
-| :--- | :--- |
-| **Capture Pipeline** | `Windows.Graphics.Capture` free-threaded D3D11 frame pool (zero DLL injection, anti-cheat safe) |
-| **Universal GPU & CPU Support** | Auto-selects **NVIDIA NVENC Zero-Copy D3D11** (`host_bytes = 0`), **AMD AMF / Intel Quick Sync** (Media Foundation HW), or **Windows Software H.264** — works on **all Windows 10/11 PCs** |
-| **Optimus / Hybrid Laptops** | Explicitly binds the NVIDIA DXGI adapter without CUDA takeover — captures iGPU-wired displays cleanly |
-| **Audio & Sync** | WASAPI loopback + microphone → Media Foundation AAC-LC (48 kHz / 192 kbps), **QPC drift-locked (< 40 ms / 10 min)** |
-| **Desktop Experience** | Tauri 2 + React + Tailwind dark/light glass UI, local Sora/Inter fonts, floating always-on-top overlay, system tray |
-
 ---
 
 ## Speed, RAM & Overhead Comparison
@@ -46,16 +36,6 @@ Most screen recorders copy frames through system RAM, hook game processes with i
 <p align="center">
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
-
-Pulse Capture is built in **pure Rust** with a lightweight **Tauri 2 (native WebView2)** shell instead of Electron, and keeps 100% of video frames on the GPU (`host_bytes = 0`).
-
-| Recorder | Typical Idle RAM | Recording RAM | Video Pipeline | Cold Start | Install Size | DLL Injection | Account / Telemetry |
-| :--- | :---: | :---: | :--- | :---: | :---: | :---: | :---: |
-| **Pulse Capture** | **~35–65 MB** | **~80–140 MB** | **Zero-Copy WGC → NVENC D3D11 (`host_bytes = 0`)** | **< 0.5 s** | **~12 MB** | **None (WGC)** | **None (100% offline)** |
-| **OBS Studio** | ~180–300 MB | ~350–650 MB | Scene compositor + Game/Display Capture | ~1.5–3 s | ~350 MB | Game Capture hooks | None |
-| **NVIDIA App (Overlay)** | ~250–450 MB | ~400–700 MB | NVFBC / DWM + Electron/CEF services | Background services | ~600+ MB | Overlay hooks | Optional account / telemetry |
-| **Medal.tv** | ~400–750 MB | ~650 MB–1.2 GB | Electron + cloud sync + overlay hooks | ~3–6 s | ~500+ MB | Yes | Account required |
-| **Xbox Game Bar** | ~120–220 MB | ~250–450 MB | Windows Game DVR (limited codec/bitrate) | System service | Built-in | System overlay | Microsoft telemetry |
 
 > **Note:** Pulse Capture numbers reflect the native Rust + Tauri 2 release build (`11.6 MB` binary, verified `host_bytes = 0` on RTX 4050). Competitor ranges reflect typical observed Windows 11 footprints and vary with plugins, scenes, and replay buffer duration.
 
