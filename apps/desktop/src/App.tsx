@@ -1313,22 +1313,59 @@ export default function App() {
                 )}
 
                 {settingsTab === "overlay" && (
-                  <div className="flex items-center justify-between p-4 rounded-xl bg-[var(--raised)] border border-[var(--border)]">
-                    <div>
-                      <div className="text-sm font-semibold">
-                        Compact Floating Status Pill
+                  <div className="flex flex-col gap-5">
+                    <div className="flex items-center justify-between p-4 rounded-xl bg-[var(--raised)] border border-[var(--border)]">
+                      <div>
+                        <div className="text-sm font-semibold">
+                          Compact Floating Status Pill
+                        </div>
+                        <div className="text-xs text-[var(--muted)]">
+                          Draggable, resizable, always-on-top indicator with
+                          shrink mode and auto-hide on Record/Stop
+                        </div>
                       </div>
-                      <div className="text-xs text-[var(--muted)]">
-                        Always-on-top indicator with pulsing red recording dot
-                        and live timer
+                      <button
+                        onClick={handleToggleOverlay}
+                        className="pulse-grad-btn px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      >
+                        {overlayOpen ? "Close Overlay" : "Launch Overlay"}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold text-[var(--muted)]">
+                        Overlay Screen Corner
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(
+                          [
+                            ["top-right", "Top Right"],
+                            ["top-left", "Top Left"],
+                            ["bottom-right", "Bottom Right"],
+                            ["bottom-left", "Bottom Left"],
+                          ] as const
+                        ).map(([pos, label]) => {
+                          const active = settings.overlayPosition === pos;
+                          return (
+                            <button
+                              key={pos}
+                              onClick={async () => {
+                                await api.setOverlayPosition(pos);
+                                setSettings({ ...settings, overlayPosition: pos });
+                                pushToast("info", `Overlay moved to ${label}`);
+                              }}
+                              className={`px-3 py-2.5 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                                active
+                                  ? "bg-[var(--raised)] border-[var(--primary)] text-[var(--text)]"
+                                  : "bg-[var(--surface)] border-[var(--border)] text-[var(--muted)]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
-                    <button
-                      onClick={handleToggleOverlay}
-                      className="pulse-grad-btn px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    >
-                      {overlayOpen ? "Close Overlay" : "Launch Overlay"}
-                    </button>
                   </div>
                 )}
               </div>
@@ -1361,6 +1398,38 @@ export default function App() {
                       ? `${(telemetry?.liveFps ?? 60).toFixed(0)} FPS`
                       : "60 FPS • NVENC"}
                   </span>
+                </div>
+
+                <div className="flex flex-wrap justify-center gap-2">
+                  {(
+                    [
+                      ["top-right", "Top Right"],
+                      ["top-left", "Top Left"],
+                      ["bottom-right", "Bottom Right"],
+                      ["bottom-left", "Bottom Left"],
+                    ] as const
+                  ).map(([pos, label]) => {
+                    const active = (settings?.overlayPosition ?? "top-right") === pos;
+                    return (
+                      <button
+                        key={pos}
+                        onClick={async () => {
+                          await api.setOverlayPosition(pos);
+                          if (settings) {
+                            setSettings({ ...settings, overlayPosition: pos });
+                          }
+                          pushToast("info", `Overlay positioned at ${label}`);
+                        }}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                          active
+                            ? "bg-[var(--raised)] border-[var(--primary)] text-[var(--text)]"
+                            : "bg-[var(--surface)] border-[var(--border)] text-[var(--muted)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <button

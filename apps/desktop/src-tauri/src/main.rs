@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hotkeys;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use hotkeys::{GlobalHotkeyManager, HotkeyAction};
 use pulse_capture_core::capture::{self, CaptureSources};
 use pulse_capture_core::engine::{RecordingEngine, RecordingFinishInfo};
 use pulse_capture_core::gallery::{self, ClipItem};
@@ -12,13 +15,14 @@ use pulse_capture_core::settings::{self, AppSettings};
 use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, State, WindowEvent};
 
 struct AppState {
     engine: RecordingEngine,
     settings: Mutex<AppSettings>,
     telemetry: Mutex<TelemetryCollector>,
     overlay_pinned: std::sync::atomic::AtomicBool,
+    hotkey_mgr: Mutex<Option<GlobalHotkeyManager>>,
 }
 
 #[tauri::command]
@@ -31,13 +35,22 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<AppSettings, String> {
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
     settings.save().map_err(|e| e.to_string())?;
-    let mut guard = state
-        .settings
-        .lock()
-        .map_err(|_| "Settings lock poisoned".to_string())?;
-    *guard = settings.clone();
+    {
+        let mut guard = state
+            .settings
+            .lock()
+            .map_err(|_| "Settings lock poisoned".to_string())?;
+        *guard = settings.clone();
+    }
+    // Re-position overlay and re-register global hotkeys live when settings change.
+    position_overlay(&app, &settings.overlay_position);
+    restart_hotkeys(&app, settings.hotkeys.clone());
     Ok(settings)
 }
 
@@ -230,6 +243,123 @@ fn open_clip_external(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Positions the floating overlay in the requested corner of the primary monitor.
+fn position_overlay(app: &AppHandle, corner: &str) {
+    let Some(win) = app.get_webview_window("overlay") else {
+        return;
+    };
+    let Ok(Some(monitor)) = win.primary_monitor() else {
+        return;
+    };
+    let mon_size = monitor.size();
+    let mon_pos = monitor.position();
+    let win_size = win.outer_size().unwrap_or(tauri::PhysicalSize {
+        width: 320,
+        height: 56,
+    });
+    let margin = 24i32;
+
+    let (x, y) = match corner {
+        "top-left" => (mon_pos.x + margin, mon_pos.y + margin),
+        "bottom-left" => (
+            mon_pos.x + margin,
+            mon_pos.y + mon_size.height as i32 - win_size.height as i32 - margin - 48,
+        ),
+        "bottom-right" => (
+            mon_pos.x + mon_size.width as i32 - win_size.width as i32 - margin,
+            mon_pos.y + mon_size.height as i32 - win_size.height as i32 - margin - 48,
+        ),
+        // Default: top-right (NVIDIA ShadowPlay style)
+        _ => (
+            mon_pos.x + mon_size.width as i32 - win_size.width as i32 - margin,
+            mon_pos.y + margin,
+        ),
+    };
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+fn restart_hotkeys(app: &AppHandle, hotkeys: pulse_capture_core::settings::HotkeySettings) {
+    let state = app.state::<AppState>();
+    let app_handle = app.clone();
+    let new_mgr = GlobalHotkeyManager::start(hotkeys, move |action| {
+        let st = app_handle.state::<AppState>();
+        match action {
+            HotkeyAction::ToggleRecord => {
+                if st.engine.is_recording() {
+                    let _ = st.engine.stop_recording();
+                    flash_overlay(&app_handle, 3000);
+                } else if let Ok(cfg) = st.settings.lock().map(|s| s.clone())
+                    && st.engine.start_recording(&cfg).is_ok()
+                {
+                    flash_overlay(&app_handle, 4000);
+                }
+            }
+            HotkeyAction::SaveReplay => {
+                let next = !st.engine.is_replay_active();
+                st.engine.set_replay_active(next);
+                flash_overlay(&app_handle, 2500);
+            }
+            HotkeyAction::Screenshot => {
+                if let Ok(cfg) = st.settings.lock().map(|s| s.clone()) {
+                    let _ = st.engine.take_screenshot(&cfg);
+                    flash_overlay(&app_handle, 2000);
+                }
+            }
+            HotkeyAction::ToggleOverlay => {
+                if let Some(w) = app_handle.get_webview_window("overlay") {
+                    if w.is_visible().unwrap_or(false) {
+                        st.overlay_pinned
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        let _ = w.hide();
+                    } else {
+                        if let Ok(pos) = st.settings.lock().map(|s| s.overlay_position.clone()) {
+                            position_overlay(&app_handle, &pos);
+                        }
+                        st.overlay_pinned
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        let _ = w.show();
+                        let _ = w.set_always_on_top(true);
+                    }
+                }
+            }
+        }
+    });
+
+    if let Ok(mut guard) = state.hotkey_mgr.lock() {
+        if let Some(old) = guard.take() {
+            old.stop();
+        }
+        *guard = Some(new_mgr);
+    }
+}
+
+#[tauri::command]
+async fn set_overlay_compact(app: AppHandle, compact: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("overlay") {
+        let size = if compact {
+            LogicalSize::new(164.0, 44.0)
+        } else {
+            LogicalSize::new(320.0, 56.0)
+        };
+        win.set_size(size).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_overlay_position(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    position: String,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.settings.lock() {
+        guard.overlay_position = position.clone();
+        let _ = guard.save();
+    }
+    position_overlay(&app, &position);
+    Ok(())
+}
+
 #[tauri::command]
 async fn close_overlay_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state
@@ -274,16 +404,22 @@ fn main() {
     let engine = RecordingEngine::new();
     engine.set_replay_active(settings.replay_enabled);
 
+    let initial_hotkeys = settings.hotkeys.clone();
+    let initial_overlay_pos = settings.overlay_position.clone();
+
     let app_state = AppState {
         engine,
         settings: Mutex::new(settings),
         telemetry: Mutex::new(TelemetryCollector::new()),
         overlay_pinned: std::sync::atomic::AtomicBool::new(false),
+        hotkey_mgr: Mutex::new(None),
     };
 
     tauri::Builder::default()
         .manage(app_state)
-        .setup(|app| {
+        .setup(move |app| {
+            position_overlay(app.handle(), &initial_overlay_pos);
+            restart_hotkeys(app.handle(), initial_hotkeys.clone());
             let open_i = MenuItem::with_id(app, "open", "Open Pulse Capture", true, None::<&str>)?;
             let rec_i = MenuItem::with_id(app, "record", "Start / Stop Recording", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause / Resume Recording", true, None::<&str>)?;
@@ -397,6 +533,8 @@ fn main() {
             open_clip_external,
             close_overlay_window,
             toggle_overlay_window,
+            set_overlay_compact,
+            set_overlay_position,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pulse Capture");

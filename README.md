@@ -46,6 +46,25 @@
 
 ---
 
+## Global Hotkeys & Controls
+
+Works system-wide via native Win32 `RegisterHotKey` — even when minimized to the **System Tray** or inside a fullscreen game (customizable in **Settings → Hotkeys**):
+
+| Default Shortcut | Action |
+| :--- | :--- |
+| **`Alt + F9`** | Start / Stop Recording (auto-flashes floating overlay) |
+| **`Alt + F10`** | Toggle / Arm Instant Replay |
+| **`Alt + F1`** | Capture Lossless PNG Screenshot |
+| **`Alt + Z`** | Pin / Hide Floating Overlay (draggable, resizable, compact mode, 4 screen corners) |
+
+### Highlights
+- **In-App Video & Screenshot Gallery**: Live video/image thumbnails, built-in HTML5 preview player, rename, delete, and external player launch.
+- **Pause & Resume Recording**: Pause and resume live recordings cleanly without breaking A/V sync.
+- **Close-to-Tray Background Mode**: Clicking `×` minimizes to the Windows System Tray with **Open**, **Start / Stop**, **Pause / Resume**, **Toggle Overlay**, and **Exit**.
+- **Flexible Capture Sources**: Switch between **Full Screen**, specific **Display**, or any open **Window** (`Windows.Graphics.Capture`), plus dedicated native Windows folder pickers for Recordings and Instant Replay.
+
+---
+
 ## Verified Hardware Telemetry
 
 Measured on **NVIDIA GeForce RTX 4050 Laptop GPU** (Intel UHD Optimus hybrid laptop, `1920×1080 @ 60 FPS`, release build):
@@ -149,10 +168,11 @@ cargo run --release --bin pulse-proto -- --duration 10 --fps 60 --output clip.mp
 ## Roadmap
 
 - [x] **Milestone 1** — Zero-copy WGC → NVENC D3D11 + WASAPI loopback/mic + Media Foundation AAC + QPC A/V sync (`< 40 ms / 10 min`)
-- [x] **Desktop UI & Brand** — Original SVG logo suite & `.ico`, NVIDIA-style Tauri 2 glass UI (Home, Gallery, Settings, Floating Overlay, First-Run, Light/Dark themes), runnable `pulse-capture.exe`
 - [x] **Universal Encoder Fallback** — NVIDIA NVENC Zero-Copy → AMD AMF / Intel Quick Sync (Media Foundation HW) → Windows Software H.264 fallback (works on all Windows 10/11 PCs)
-- [ ] **Instant Replay Engine** — GOP-aligned rolling memory ring buffer (30 s – 20 min) & global hotkeys
-- [ ] **Installer & CI** — Signed NSIS installer and automated release pipeline
+- [x] **Desktop UI & Brand** — Recording viewfinder + REC dot SVG/ICO suite, NVIDIA-style Tauri 2 glass UI (Home, Gallery with in-app video preview, Settings, First-Run, Light/Dark themes)
+- [x] **Overlay, Tray & Global Hotkeys** — Draggable/resizable/compactable floating overlay with auto-hide on Record/Stop, Win32 `RegisterHotKey` global shortcuts, Pause/Resume, and close-to-tray menu
+- [x] **Windows NSIS Installer & CI** — Automated GitHub Actions `.exe` installer, portable `.zip`, `SHA256SUMS.txt`, and `actions/attest-build-provenance`
+- [ ] **GOP Instant Replay Ring Buffer** — In-memory rolling GOP buffer (30 s – 20 min) for zero-disk-write retroactive clip saving
 
 ---
 

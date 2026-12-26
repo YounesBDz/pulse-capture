@@ -33,6 +33,10 @@ export const api = {
     invoke<void>("open_clip_external", { path }),
   toggleOverlayWindow: () => invoke<boolean>("toggle_overlay_window"),
   closeOverlayWindow: () => invoke<void>("close_overlay_window"),
+  setOverlayCompact: (compact: boolean) =>
+    invoke<void>("set_overlay_compact", { compact }),
+  setOverlayPosition: (position: string) =>
+    invoke<void>("set_overlay_position", { position }),
 };
 
 export function clipMediaUrl(filePath: string): string {

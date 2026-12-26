@@ -19,3 +19,4 @@ serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+windows.workspace = true
