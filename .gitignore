@@ -1,0 +1,11 @@
+/target/
+**/*.rs.bk
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.log
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
