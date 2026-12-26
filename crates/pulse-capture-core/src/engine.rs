@@ -25,8 +25,16 @@ use crate::d3d11::D3d11Context;
 use crate::encoder::{UniversalVideoEncoder, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 use crate::muxer::PulseMp4Muxer;
+use crate::replay::{ReplayRingBuffer, write_replay_snapshot};
 use crate::settings::AppSettings;
 use crate::sync::{AvSyncMonitor, SyncReport};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaySaveInfo {
+    pub output_path: String,
+    pub duration_sec: f64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,11 +54,18 @@ struct ActiveSession {
     started_at: Instant,
 }
 
+struct ActiveReplay {
+    stop_flag: Arc<AtomicBool>,
+    ring: Arc<Mutex<ReplayRingBuffer>>,
+    handle: JoinHandle<()>,
+}
+
 /// Shared live counters readable by the UI telemetry poller without locking the capture loop.
 pub struct LiveCounters {
     pub fps_tenths: AtomicU64,
     pub host_bytes: AtomicU64,
     pub replay_active: AtomicBool,
+    pub replay_buffered_tenths: AtomicU64,
     pub paused: AtomicBool,
 }
 
@@ -60,6 +75,7 @@ impl Default for LiveCounters {
             fps_tenths: AtomicU64::new(0),
             host_bytes: AtomicU64::new(0),
             replay_active: AtomicBool::new(false),
+            replay_buffered_tenths: AtomicU64::new(0),
             paused: AtomicBool::new(false),
         }
     }
@@ -68,6 +84,7 @@ impl Default for LiveCounters {
 /// High-level recording engine owned by the Tauri desktop backend.
 pub struct RecordingEngine {
     active: Mutex<Option<ActiveSession>>,
+    replay: Mutex<Option<ActiveReplay>>,
     pub counters: Arc<LiveCounters>,
 }
 
@@ -75,6 +92,7 @@ impl RecordingEngine {
     pub fn new() -> Self {
         Self {
             active: Mutex::new(None),
+            replay: Mutex::new(None),
             counters: Arc::new(LiveCounters::default()),
         }
     }
@@ -114,12 +132,107 @@ impl RecordingEngine {
         self.counters.fps_tenths.load(Ordering::Relaxed) as f32 / 10.0
     }
 
-    pub fn set_replay_active(&self, enabled: bool) {
-        self.counters.replay_active.store(enabled, Ordering::Relaxed);
-    }
-
     pub fn is_replay_active(&self) -> bool {
         self.counters.replay_active.load(Ordering::Relaxed)
+    }
+
+    pub fn replay_buffered_sec(&self) -> f64 {
+        self.counters.replay_buffered_tenths.load(Ordering::Relaxed) as f64 / 10.0
+    }
+
+    /// Starts the real background Instant Replay rolling GOP buffer in RAM.
+    pub fn start_replay(&self, settings: &AppSettings) -> Result<()> {
+        let mut guard = self
+            .replay
+            .lock()
+            .map_err(|_| CaptureError::Pipeline("replay mutex poisoned".into()))?;
+        if guard.is_some() {
+            return Ok(());
+        }
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop_flag);
+        let counters = Arc::clone(&self.counters);
+        let cfg = settings.clone();
+
+        let (ready_tx, ready_rx) =
+            crossbeam_channel::bounded::<Result<Arc<Mutex<ReplayRingBuffer>>>>(1);
+
+        let handle = thread::Builder::new()
+            .name("pulse-instant-replay".into())
+            .spawn(move || run_replay_thread(cfg, stop_clone, counters, ready_tx))
+            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn replay thread: {e}")))?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(ring)) => {
+                self.counters.replay_active.store(true, Ordering::Relaxed);
+                *guard = Some(ActiveReplay {
+                    stop_flag,
+                    ring,
+                    handle,
+                });
+                Ok(())
+            }
+            Ok(Err(e)) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                Err(e)
+            }
+            Err(_) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                Err(CaptureError::Pipeline(
+                    "Timed out starting Instant Replay buffer".into(),
+                ))
+            }
+        }
+    }
+
+    /// Stops the background Instant Replay buffer and frees its RAM.
+    pub fn stop_replay(&self) {
+        let active = self.replay.lock().ok().and_then(|mut g| g.take());
+        self.counters.replay_active.store(false, Ordering::Relaxed);
+        self.counters
+            .replay_buffered_tenths
+            .store(0, Ordering::Relaxed);
+        if let Some(r) = active {
+            r.stop_flag.store(true, Ordering::Relaxed);
+            let _ = r.handle.join();
+        }
+    }
+
+    /// Saves the currently buffered Instant Replay GOPs to an MP4 in `settings.replay_output_dir`
+    /// without interrupting the rolling buffer.
+    pub fn save_replay(&self, settings: &AppSettings) -> Result<ReplaySaveInfo> {
+        let snapshot = {
+            let guard = self
+                .replay
+                .lock()
+                .map_err(|_| CaptureError::Pipeline("replay mutex poisoned".into()))?;
+            let Some(active) = guard.as_ref() else {
+                return Err(CaptureError::Pipeline(
+                    "Instant Replay is not armed. Turn on Instant Replay first.".into(),
+                ));
+            };
+            let ring_guard = active
+                .ring
+                .lock()
+                .map_err(|_| CaptureError::Pipeline("replay ring poisoned".into()))?;
+            ring_guard.snapshot()?
+        };
+
+        let out_dir = settings.ensure_replay_dir()?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out_path = out_dir.join(format!("PulseReplay_{ts}.mp4"));
+        let duration_sec = write_replay_snapshot(snapshot, &out_path)?;
+
+        Ok(ReplaySaveInfo {
+            output_path: out_path.to_string_lossy().into_owned(),
+            duration_sec: (duration_sec * 10.0).round() / 10.0,
+        })
     }
 
     /// Starts a live zero-copy NVENC recording into `settings.output_dir`.
@@ -525,6 +638,207 @@ fn run_recording_inner(
         registrations,
     );
     Ok((output_path, report))
+}
+
+fn run_replay_thread(
+    settings: AppSettings,
+    stop: Arc<AtomicBool>,
+    counters: Arc<LiveCounters>,
+    ready_tx: crossbeam_channel::Sender<Result<Arc<Mutex<ReplayRingBuffer>>>>,
+) {
+    // SAFETY: Initialize WinRT MTA for this background Instant Replay thread.
+    let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    if let Err(e) = run_replay_inner(settings, stop, counters, ready_tx) {
+        error!(error = %e, "Instant Replay thread exited with error");
+    }
+    if ro_ok {
+        // SAFETY: Matches `RoInitialize`.
+        unsafe { RoUninitialize() };
+    }
+}
+
+fn run_replay_inner(
+    settings: AppSettings,
+    stop: Arc<AtomicBool>,
+    counters: Arc<LiveCounters>,
+    ready_tx: crossbeam_channel::Sender<Result<Arc<Mutex<ReplayRingBuffer>>>>,
+) -> Result<()> {
+    let init = (|| -> Result<_> {
+        let d3d = D3d11Context::create_best()?;
+        let capture = start_capture_for_settings(&d3d, &settings)?;
+        let fps = settings.fps.max(15);
+        let enc_cfg = VideoEncoderConfig {
+            width: capture.width,
+            height: capture.height,
+            fps,
+            bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
+            gop_seconds: 2,
+        };
+        let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
+        let sps_pps = video_encoder.parameter_sets()?;
+
+        let enable_audio = settings.audio_loopback || settings.audio_mic;
+        let loopback = if settings.audio_loopback {
+            WasapiCapture::start(WasapiSource::SystemLoopback).ok()
+        } else {
+            None
+        };
+        let mic = if settings.audio_mic {
+            WasapiCapture::start(WasapiSource::Microphone).ok()
+        } else {
+            None
+        };
+        let aac_encoder = if enable_audio {
+            MfAacEncoder::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as u32, AAC_BITRATE_BPS).ok()
+        } else {
+            None
+        };
+
+        let ring = Arc::new(Mutex::new(ReplayRingBuffer::new(
+            settings.replay_seconds,
+            capture.width as u16,
+            capture.height as u16,
+            fps,
+            sps_pps,
+            aac_encoder.is_some(),
+        )));
+
+        Ok((capture, video_encoder, loopback, mic, aac_encoder, ring))
+    })();
+
+    let (capture, mut video_encoder, mut loopback, mut mic, mut aac_encoder, ring) = match init {
+        Ok(v) => {
+            let _ = ready_tx.send(Ok(Arc::clone(&v.5)));
+            v
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(CaptureError::Pipeline(e.to_string())));
+            return Err(e);
+        }
+    };
+
+    let mut mixer = DriftLockedAudioMixer::new(mic.is_some());
+    let first_frame = capture
+        .frames()
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|_| CaptureError::Pipeline("Timed out waiting for first replay frame".into()))?;
+
+    if let Some(ref lb) = loopback {
+        while lb.chunks().try_recv().is_ok() {}
+    }
+    if let Some(ref m) = mic {
+        while m.chunks().try_recv().is_ok() {}
+    }
+
+    let clock = MasterClock::start_now();
+    let fps = settings.fps.max(15);
+    let frame_interval_hns = 10_000_000i64 / (fps as i64);
+
+    struct TimerGuard;
+    impl Drop for TimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = timeEndPeriod(1);
+            }
+        }
+    }
+    unsafe {
+        let _ = timeBeginPeriod(1);
+    }
+    let _tg = TimerGuard;
+
+    if let Ok(pkts) = video_encoder.encode_texture(&first_frame.texture, 0, true)
+        && let Ok(mut rg) = ring.lock()
+    {
+        for p in pkts {
+            rg.push_video(p);
+        }
+    }
+    let mut last_texture = first_frame.texture;
+    let mut next_frame_hns = frame_interval_hns;
+    let mut last_stat_update = Instant::now();
+
+    info!(
+        seconds = settings.replay_seconds,
+        fps,
+        "Instant Replay background ring buffer armed"
+    );
+
+    while !stop.load(Ordering::Relaxed) {
+        while let Ok(frame) = capture.frames().try_recv() {
+            last_texture = frame.texture;
+        }
+        if let Some(ref lb) = loopback {
+            while let Ok(chunk) = lb.chunks().try_recv() {
+                mixer.push_loopback(chunk);
+            }
+        }
+        if let Some(ref m) = mic {
+            while let Ok(chunk) = m.chunks().try_recv() {
+                mixer.push_mic(chunk);
+            }
+        }
+
+        let now_hns = clock.elapsed_hns();
+        if now_hns >= next_frame_hns {
+            let pts_90k = MasterClock::hns_to_90k(now_hns);
+            if let Ok(pkts) = video_encoder.encode_texture(&last_texture, pts_90k, false)
+                && let Ok(mut rg) = ring.lock()
+            {
+                for p in pkts {
+                    rg.push_video(p);
+                }
+            }
+            next_frame_hns += frame_interval_hns;
+            if now_hns - next_frame_hns > frame_interval_hns * 2 {
+                next_frame_hns = now_hns + frame_interval_hns;
+            }
+        } else {
+            let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
+            if wait_us > 1500 {
+                if let Ok(frame) = capture
+                    .frames()
+                    .recv_timeout(Duration::from_micros((wait_us - 1000).min(4000)))
+                {
+                    last_texture = frame.texture;
+                }
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+
+        if let Some(ref mut aac) = aac_encoder {
+            let elapsed_hns = clock.elapsed_hns();
+            for (pts_48k, pcm_f32) in mixer.drain_due_frames(elapsed_hns) {
+                if let Ok(pkts) = aac.encode_f32(&pcm_f32, pts_48k)
+                    && let Ok(mut rg) = ring.lock()
+                {
+                    for p in pkts {
+                        rg.push_audio(p);
+                    }
+                }
+            }
+        }
+
+        if last_stat_update.elapsed() >= Duration::from_millis(500) {
+            if let Ok(rg) = ring.lock() {
+                let sec_tenths = (rg.buffered_seconds() * 10.0).round() as u64;
+                counters
+                    .replay_buffered_tenths
+                    .store(sec_tenths, Ordering::Relaxed);
+            }
+            last_stat_update = Instant::now();
+        }
+    }
+
+    capture.stop();
+    if let Some(ref mut lb) = loopback {
+        lb.stop();
+    }
+    if let Some(ref mut m) = mic {
+        m.stop();
+    }
+    Ok(())
 }
 
 fn start_capture_for_settings(

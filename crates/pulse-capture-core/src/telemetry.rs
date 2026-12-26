@@ -31,6 +31,7 @@ pub struct SystemTelemetry {
     pub recording: bool,
     pub paused: bool,
     pub replay_active: bool,
+    pub replay_buffered_sec: f64,
     pub elapsed_sec: f64,
     pub host_bytes_zero_copy: u64,
 }
@@ -63,6 +64,7 @@ impl TelemetryCollector {
         recording: bool,
         paused: bool,
         replay_active: bool,
+        replay_buffered_sec: f64,
         elapsed_sec: f64,
         host_bytes_zero_copy: u64,
     ) -> SystemTelemetry {
@@ -98,6 +100,7 @@ impl TelemetryCollector {
             recording,
             paused,
             replay_active,
+            replay_buffered_sec: (replay_buffered_sec * 10.0).round() / 10.0,
             elapsed_sec,
             host_bytes_zero_copy,
         }

@@ -5,6 +5,7 @@ import type {
   ClipItem,
   GpuStatus,
   RecordingFinishInfo,
+  ReplaySaveInfo,
   SystemTelemetry,
 } from "./types";
 
@@ -22,6 +23,7 @@ export const api = {
   runTestRecording: () => invoke<RecordingFinishInfo>("run_test_recording"),
   setReplayEnabled: (enabled: boolean) =>
     invoke<boolean>("set_replay_enabled", { enabled }),
+  saveReplay: () => invoke<ReplaySaveInfo>("save_replay"),
   takeScreenshot: () => invoke<string>("take_screenshot"),
   listClips: () => invoke<ClipItem[]>("list_clips"),
   renameClip: (oldPath: string, newStem: string) =>

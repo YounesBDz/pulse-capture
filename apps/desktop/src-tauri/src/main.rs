@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hotkeys::{GlobalHotkeyManager, HotkeyAction};
 use pulse_capture_core::capture::{self, CaptureSources};
-use pulse_capture_core::engine::{RecordingEngine, RecordingFinishInfo};
+use pulse_capture_core::engine::{RecordingEngine, RecordingFinishInfo, ReplaySaveInfo};
 use pulse_capture_core::gallery::{self, ClipItem};
 use pulse_capture_core::settings::{self, AppSettings};
 use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
@@ -74,6 +74,7 @@ fn get_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> 
     let recording = state.engine.is_recording();
     let paused = state.engine.is_paused();
     let replay_active = state.engine.is_replay_active();
+    let replay_buffered_sec = state.engine.replay_buffered_sec();
     let elapsed_sec = state.engine.elapsed_sec();
     let host_bytes = state
         .engine
@@ -91,6 +92,7 @@ fn get_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> 
         recording,
         paused,
         replay_active,
+        replay_buffered_sec,
         elapsed_sec,
         host_bytes,
     ))
@@ -161,12 +163,33 @@ fn run_test_recording(state: State<'_, AppState>) -> Result<RecordingFinishInfo,
 
 #[tauri::command]
 fn set_replay_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
-    state.engine.set_replay_active(enabled);
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    if enabled {
+        state.engine.start_replay(&cfg).map_err(|e| e.to_string())?;
+    } else {
+        state.engine.stop_replay();
+    }
     if let Ok(mut guard) = state.settings.lock() {
         guard.replay_enabled = enabled;
         let _ = guard.save();
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+fn save_replay(app: AppHandle, state: State<'_, AppState>) -> Result<ReplaySaveInfo, String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    let info = state.engine.save_replay(&cfg).map_err(|e| e.to_string())?;
+    flash_overlay(&app, 3000);
+    Ok(info)
 }
 
 #[tauri::command]
@@ -181,12 +204,13 @@ fn take_screenshot(state: State<'_, AppState>) -> Result<String, String> {
 
 #[tauri::command]
 fn list_clips(state: State<'_, AppState>) -> Result<Vec<ClipItem>, String> {
-    let dir = state
+    let (out_dir, replay_dir) = state
         .settings
         .lock()
-        .map(|s| PathBuf::from(&s.output_dir))
+        .map(|s| (PathBuf::from(&s.output_dir), PathBuf::from(&s.replay_output_dir)))
         .map_err(|_| "Settings lock poisoned".to_string())?;
-    gallery::list_clips(&dir).map_err(|e| e.to_string())
+    gallery::list_clips_in_dirs(&[out_dir.as_path(), replay_dir.as_path()])
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -295,9 +319,15 @@ fn restart_hotkeys(app: &AppHandle, hotkeys: pulse_capture_core::settings::Hotke
                 }
             }
             HotkeyAction::SaveReplay => {
-                let next = !st.engine.is_replay_active();
-                st.engine.set_replay_active(next);
-                flash_overlay(&app_handle, 2500);
+                if let Ok(cfg) = st.settings.lock().map(|s| s.clone()) {
+                    if st.engine.is_replay_active() {
+                        if st.engine.save_replay(&cfg).is_ok() {
+                            flash_overlay(&app_handle, 3000);
+                        }
+                    } else if st.engine.start_replay(&cfg).is_ok() {
+                        flash_overlay(&app_handle, 2500);
+                    }
+                }
             }
             HotkeyAction::Screenshot => {
                 if let Ok(cfg) = st.settings.lock().map(|s| s.clone()) {
@@ -402,7 +432,9 @@ fn main() {
 
     let settings = AppSettings::load();
     let engine = RecordingEngine::new();
-    engine.set_replay_active(settings.replay_enabled);
+    if settings.replay_enabled {
+        let _ = engine.start_replay(&settings);
+    }
 
     let initial_hotkeys = settings.hotkeys.clone();
     let initial_overlay_pos = settings.overlay_position.clone();
@@ -423,9 +455,10 @@ fn main() {
             let open_i = MenuItem::with_id(app, "open", "Open Pulse Capture", true, None::<&str>)?;
             let rec_i = MenuItem::with_id(app, "record", "Start / Stop Recording", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause / Resume Recording", true, None::<&str>)?;
+            let replay_i = MenuItem::with_id(app, "save_replay", "Save Instant Replay (Alt+F10)", true, None::<&str>)?;
             let overlay_i = MenuItem::with_id(app, "overlay", "Toggle Floating Overlay", true, None::<&str>)?;
             let exit_i = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &rec_i, &pause_i, &overlay_i, &exit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &rec_i, &pause_i, &replay_i, &overlay_i, &exit_i])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 let _ = TrayIconBuilder::new()
@@ -457,6 +490,14 @@ fn main() {
                                 flash_overlay(app, 3000);
                             }
                         }
+                        "save_replay" => {
+                            let state = app.state::<AppState>();
+                            if let Ok(cfg) = state.settings.lock().map(|s| s.clone())
+                                && state.engine.save_replay(&cfg).is_ok()
+                            {
+                                flash_overlay(app, 3000);
+                            }
+                        }
                         "overlay" => {
                             let state = app.state::<AppState>();
                             if let Some(w) = app.get_webview_window("overlay") {
@@ -479,6 +520,7 @@ fn main() {
                             if state.engine.is_recording() {
                                 let _ = state.engine.stop_recording();
                             }
+                            state.engine.stop_replay();
                             app.exit(0);
                         }
                         _ => {}
@@ -522,6 +564,7 @@ fn main() {
             toggle_pause_recording,
             run_test_recording,
             set_replay_enabled,
+            save_replay,
             take_screenshot,
             list_clips,
             rename_clip,

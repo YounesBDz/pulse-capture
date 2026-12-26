@@ -60,6 +60,7 @@ export default function App() {
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [loadingClips, setLoadingClips] = useState(false);
   const [busyRecord, setBusyRecord] = useState(false);
+  const [busyReplaySave, setBusyReplaySave] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
 
   // Gallery state
@@ -191,6 +192,24 @@ export default function App() {
       );
     } catch (e) {
       pushToast("error", "Replay toggle failed", String(e));
+    }
+  };
+
+  const handleSaveReplay = async () => {
+    if (busyReplaySave) return;
+    setBusyReplaySave(true);
+    try {
+      const info = await api.saveReplay();
+      pushToast(
+        "success",
+        "Instant Replay saved!",
+        `${info.durationSec.toFixed(1)}s clip • ${info.outputPath.split(/[\\/]/).pop()}`
+      );
+      await refreshClips();
+    } catch (e) {
+      pushToast("error", "Could not save replay", String(e));
+    } finally {
+      setBusyReplaySave(false);
     }
   };
 
@@ -478,18 +497,18 @@ export default function App() {
                       </button>
                     )}
 
-                    {/* Instant Replay Switch */}
+                    {/* Instant Replay Switch + Save Replay Button */}
                     <button
                       onClick={toggleReplay}
                       className={`px-4 py-4 rounded-2xl border text-left flex items-center gap-3 cursor-pointer transition ${
-                        settings?.replayEnabled
+                        telemetry?.replayActive
                           ? "bg-[var(--raised)] border-[var(--accent)]"
                           : "bg-[var(--raised)]/60 border-[var(--border)] hover:border-[var(--primary)]/50"
                       }`}
                     >
                       <RotateCcw
                         className={`w-5 h-5 ${
-                          settings?.replayEnabled
+                          telemetry?.replayActive
                             ? "text-[var(--accent)]"
                             : "text-[var(--muted)]"
                         }`}
@@ -498,13 +517,24 @@ export default function App() {
                         <div className="text-xs font-semibold">
                           Instant Replay
                         </div>
-                        <div className="text-[11px] text-[var(--muted)]">
-                          {settings?.replayEnabled
-                            ? `Armed • ${settings.replaySeconds}s`
+                        <div className="text-[11px] text-[var(--muted)] tabular-nums">
+                          {telemetry?.replayActive
+                            ? `Armed • ${Math.floor(telemetry.replayBufferedSec)}s / ${settings?.replaySeconds ?? 120}s`
                             : "Off"}
                         </div>
                       </div>
                     </button>
+
+                    {telemetry?.replayActive && (
+                      <button
+                        onClick={handleSaveReplay}
+                        disabled={busyReplaySave}
+                        className="px-4 py-4 rounded-2xl border border-[#34D399]/50 bg-[#34D399]/15 hover:bg-[#34D399]/25 text-[#34D399] text-xs font-bold flex items-center gap-2 cursor-pointer transition disabled:opacity-50"
+                        title={`Save last ${settings?.replaySeconds ?? 120}s (${settings?.hotkeys.saveReplay ?? "Alt+F10"})`}
+                      >
+                        {busyReplaySave ? "Saving..." : "Save Replay"}
+                      </button>
+                    )}
                   </div>
                 </div>
               </section>

@@ -23,68 +23,80 @@ pub struct ClipItem {
     pub height: Option<u32>,
 }
 
-/// Lists all `.mp4` videos and `.png` screenshots in `dir`, newest first.
-pub fn list_clips(dir: &Path) -> Result<Vec<ClipItem>> {
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
+/// Lists all `.mp4` videos and `.png` screenshots across one or more directories, newest first.
+pub fn list_clips_in_dirs(dirs: &[&Path]) -> Result<Vec<ClipItem>> {
     let mut clips = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
+    let mut seen = std::collections::HashSet::new();
+
+    for dir in dirs {
+        if !dir.exists() {
             continue;
         }
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy().into_owned();
+            if !seen.insert(path_str.clone()) {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
 
-        let kind = match ext.as_str() {
-            "mp4" => "video",
-            "png" => "screenshot",
-            _ => continue,
-        };
+            let kind = match ext.as_str() {
+                "mp4" => "video",
+                "png" => "screenshot",
+                _ => continue,
+            };
 
-        let meta = entry.metadata()?;
-        let size_bytes = meta.len();
-        let created_ms = meta
-            .modified()
-            .or_else(|_| meta.created())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+            let meta = entry.metadata()?;
+            let size_bytes = meta.len();
+            let created_ms = meta
+                .modified()
+                .or_else(|_| meta.created())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
 
-        let (duration_sec, width, height) = if kind == "video" {
-            read_mp4_meta(&path, size_bytes)
-        } else {
-            (None, None, None)
-        };
+            let (duration_sec, width, height) = if kind == "video" {
+                read_mp4_meta(&path, size_bytes)
+            } else {
+                (None, None, None)
+            };
 
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("clip")
-            .to_string();
-        let path_str = path.to_string_lossy().into_owned();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("clip")
+                .to_string();
 
-        clips.push(ClipItem {
-            id: path_str.clone(),
-            name,
-            path: path_str,
-            kind: kind.to_string(),
-            size_bytes,
-            created_ms,
-            duration_sec,
-            width,
-            height,
-        });
+            clips.push(ClipItem {
+                id: path_str.clone(),
+                name,
+                path: path_str,
+                kind: kind.to_string(),
+                size_bytes,
+                created_ms,
+                duration_sec,
+                width,
+                height,
+            });
+        }
     }
 
     clips.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
     Ok(clips)
+}
+
+/// Lists all `.mp4` videos and `.png` screenshots in `dir`, newest first.
+pub fn list_clips(dir: &Path) -> Result<Vec<ClipItem>> {
+    list_clips_in_dirs(&[dir])
 }
 
 fn read_mp4_meta(path: &Path, size_bytes: u64) -> (Option<f64>, Option<u32>, Option<u32>) {

@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-capture"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "pulse-capture-core",
  "serde",
@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "pulse-capture-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",

@@ -172,7 +172,7 @@ cargo run --release --bin pulse-proto -- --duration 10 --fps 60 --output clip.mp
 - [x] **Desktop UI & Brand** — Recording viewfinder + REC dot SVG/ICO suite, NVIDIA-style Tauri 2 glass UI (Home, Gallery with in-app video preview, Settings, First-Run, Light/Dark themes)
 - [x] **Overlay, Tray & Global Hotkeys** — Draggable/resizable/compactable floating overlay with auto-hide on Record/Stop, Win32 `RegisterHotKey` global shortcuts, Pause/Resume, and close-to-tray menu
 - [x] **Windows NSIS Installer & CI** — Automated GitHub Actions `.exe` installer, portable `.zip`, `SHA256SUMS.txt`, and `actions/attest-build-provenance`
-- [ ] **GOP Instant Replay Ring Buffer** — In-memory rolling GOP buffer (30 s – 20 min) for zero-disk-write retroactive clip saving
+- [x] **GOP Instant Replay Ring Buffer** — In-memory rolling GOP buffer (30 s – 20 min) for zero-disk-write retroactive clip saving (`Alt+F10`)
 
 ---
 

@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod gallery;
 pub mod muxer;
+pub mod replay;
 pub mod settings;
 pub mod sync;
 pub mod telemetry;

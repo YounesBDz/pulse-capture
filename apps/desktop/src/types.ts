@@ -67,8 +67,14 @@ export interface SystemTelemetry {
   recording: boolean;
   paused: boolean;
   replayActive: boolean;
+  replayBufferedSec: number;
   elapsedSec: number;
   hostBytesZeroCopy: number;
+}
+
+export interface ReplaySaveInfo {
+  outputPath: string;
+  durationSec: number;
 }
 
 export interface RecordingFinishInfo {
