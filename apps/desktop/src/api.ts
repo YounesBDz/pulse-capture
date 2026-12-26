@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   CaptureSources,
@@ -18,6 +18,7 @@ export const api = {
   pickFolder: (title?: string) => invoke<string | null>("pick_folder", { title }),
   startRecording: () => invoke<string>("start_recording"),
   stopRecording: () => invoke<RecordingFinishInfo>("stop_recording"),
+  togglePauseRecording: () => invoke<boolean>("toggle_pause_recording"),
   runTestRecording: () => invoke<RecordingFinishInfo>("run_test_recording"),
   setReplayEnabled: (enabled: boolean) =>
     invoke<boolean>("set_replay_enabled", { enabled }),
@@ -33,6 +34,14 @@ export const api = {
   toggleOverlayWindow: () => invoke<boolean>("toggle_overlay_window"),
   closeOverlayWindow: () => invoke<void>("close_overlay_window"),
 };
+
+export function clipMediaUrl(filePath: string): string {
+  try {
+    return convertFileSrc(filePath);
+  } catch {
+    return filePath;
+  }
+}
 
 export function formatDuration(sec: number): string {
   const s = Math.max(0, Math.floor(sec));

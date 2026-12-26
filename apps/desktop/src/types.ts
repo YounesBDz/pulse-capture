@@ -65,6 +65,7 @@ export interface SystemTelemetry {
   diskTotalGb: number;
   liveFps: number;
   recording: boolean;
+  paused: boolean;
   replayActive: boolean;
   elapsedSec: number;
   hostBytesZeroCopy: number;

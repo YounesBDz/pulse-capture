@@ -40,6 +40,7 @@ pub struct RecordingFinishInfo {
 
 struct ActiveSession {
     stop_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
     handle: JoinHandle<Result<(PathBuf, SyncReport)>>,
     started_at: Instant,
 }
@@ -49,6 +50,7 @@ pub struct LiveCounters {
     pub fps_tenths: AtomicU64,
     pub host_bytes: AtomicU64,
     pub replay_active: AtomicBool,
+    pub paused: AtomicBool,
 }
 
 impl Default for LiveCounters {
@@ -57,6 +59,7 @@ impl Default for LiveCounters {
             fps_tenths: AtomicU64::new(0),
             host_bytes: AtomicU64::new(0),
             replay_active: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
         }
     }
 }
@@ -77,6 +80,25 @@ impl RecordingEngine {
 
     pub fn is_recording(&self) -> bool {
         self.active.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.counters.paused.load(Ordering::Relaxed)
+    }
+
+    /// Toggles pause/resume on an active recording and returns the new paused state.
+    pub fn toggle_pause(&self) -> Result<bool> {
+        let guard = self
+            .active
+            .lock()
+            .map_err(|_| CaptureError::Pipeline("engine mutex poisoned".into()))?;
+        let Some(session) = guard.as_ref() else {
+            return Err(CaptureError::Pipeline("No active recording to pause".into()));
+        };
+        let next = !session.pause_flag.load(Ordering::Relaxed);
+        session.pause_flag.store(next, Ordering::Relaxed);
+        self.counters.paused.store(next, Ordering::Relaxed);
+        Ok(next)
     }
 
     pub fn elapsed_sec(&self) -> f64 {
@@ -117,8 +139,11 @@ impl RecordingEngine {
         let output_path = out_dir.join(format!("PulseCapture_{ts}.mp4"));
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let pause_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
+        let pause_clone = Arc::clone(&pause_flag);
         let counters = Arc::clone(&self.counters);
+        counters.paused.store(false, Ordering::Relaxed);
         let cfg = settings.clone();
         let path_clone = output_path.clone();
 
@@ -126,7 +151,9 @@ impl RecordingEngine {
 
         let handle = thread::Builder::new()
             .name("pulse-recording-engine".into())
-            .spawn(move || run_recording_thread(cfg, path_clone, stop_clone, counters, ready_tx))
+            .spawn(move || {
+                run_recording_thread(cfg, path_clone, stop_clone, pause_clone, counters, ready_tx)
+            })
             .map_err(|e| CaptureError::Pipeline(format!("failed to spawn recording thread: {e}")))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -134,6 +161,7 @@ impl RecordingEngine {
                 let path_str = output_path.to_string_lossy().into_owned();
                 *guard = Some(ActiveSession {
                     stop_flag,
+                    pause_flag,
                     handle,
                     started_at: Instant::now(),
                 });
@@ -167,12 +195,14 @@ impl RecordingEngine {
         };
 
         session.stop_flag.store(true, Ordering::Relaxed);
+        session.pause_flag.store(false, Ordering::Relaxed);
         let joined = session
             .handle
             .join()
             .map_err(|_| CaptureError::Pipeline("Recording thread panicked".into()))?;
 
         self.counters.fps_tenths.store(0, Ordering::Relaxed);
+        self.counters.paused.store(false, Ordering::Relaxed);
 
         let (path, report) = joined?;
         Ok(RecordingFinishInfo {
@@ -219,12 +249,13 @@ fn run_recording_thread(
     settings: AppSettings,
     output_path: PathBuf,
     stop: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     counters: Arc<LiveCounters>,
     ready_tx: crossbeam_channel::Sender<Result<()>>,
 ) -> Result<(PathBuf, SyncReport)> {
     // SAFETY: Initialize WinRT MTA for this thread.
     let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
-    let res = run_recording_inner(settings, output_path, stop, counters, ready_tx);
+    let res = run_recording_inner(settings, output_path, stop, pause, counters, ready_tx);
     if ro_ok {
         // SAFETY: Matches `RoInitialize`.
         unsafe { RoUninitialize() };
@@ -239,6 +270,7 @@ fn run_recording_inner(
     settings: AppSettings,
     output_path: PathBuf,
     stop: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     counters: Arc<LiveCounters>,
     ready_tx: crossbeam_channel::Sender<Result<()>>,
 ) -> Result<(PathBuf, SyncReport)> {
@@ -342,10 +374,31 @@ fn run_recording_inner(
 
     let mut fps_window_start = Instant::now();
     let mut fps_window_frames = 1u64;
+    let mut paused_total_hns: i64 = 0;
+    let mut pause_started_hns: Option<i64> = None;
 
     info!(output = %output_path.display(), "Engine recording loop started");
 
     while !stop.load(Ordering::Relaxed) {
+        if pause.load(Ordering::Relaxed) {
+            if pause_started_hns.is_none() {
+                pause_started_hns = Some(clock.elapsed_hns());
+            }
+            // Drain incoming frames & audio while paused so buffers stay fresh.
+            while capture.frames().try_recv().is_ok() {}
+            if let Some(ref lb) = loopback {
+                while lb.chunks().try_recv().is_ok() {}
+            }
+            if let Some(ref m) = mic {
+                while m.chunks().try_recv().is_ok() {}
+            }
+            counters.fps_tenths.store(0, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(16));
+            continue;
+        } else if let Some(p_start) = pause_started_hns.take() {
+            paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
+        }
+
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
                 mixer.push_loopback(chunk);
@@ -359,7 +412,8 @@ fn run_recording_inner(
 
         match capture.frames().recv_timeout(Duration::from_millis(6)) {
             Ok(frame) => {
-                let rel_hns = clock.relative_hns(frame.system_relative_time_hns);
+                let rel_hns =
+                    (clock.relative_hns(frame.system_relative_time_hns) - paused_total_hns).max(0);
                 if rel_hns - last_video_hns >= (min_frame_interval_hns * 85) / 100 {
                     let pts_90k = MasterClock::hns_to_90k(rel_hns);
                     for pkt in video_encoder.encode_texture(&frame.texture, pts_90k, false)? {
@@ -372,7 +426,7 @@ fn run_recording_inner(
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                let now_hns = clock.elapsed_hns();
+                let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
                 let keepalive_hns = (min_frame_interval_hns * 2).max(333_333);
                 if now_hns - last_video_hns >= keepalive_hns {
                     let pts_90k = MasterClock::hns_to_90k(now_hns);
@@ -388,7 +442,7 @@ fn run_recording_inner(
         }
 
         if let Some(ref mut aac) = aac_encoder {
-            let elapsed_hns = clock.elapsed_hns();
+            let elapsed_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
             for (pts_48k, pcm_f32) in mixer.drain_due_frames(elapsed_hns) {
                 for pkt in aac.encode_f32(&pcm_f32, pts_48k)? {
                     sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);

@@ -18,6 +18,7 @@ struct AppState {
     engine: RecordingEngine,
     settings: Mutex<AppSettings>,
     telemetry: Mutex<TelemetryCollector>,
+    overlay_pinned: std::sync::atomic::AtomicBool,
 }
 
 #[tauri::command]
@@ -58,6 +59,7 @@ fn get_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> 
         .unwrap_or_default();
     let live_fps = state.engine.live_fps();
     let recording = state.engine.is_recording();
+    let paused = state.engine.is_paused();
     let replay_active = state.engine.is_replay_active();
     let elapsed_sec = state.engine.elapsed_sec();
     let host_bytes = state
@@ -74,25 +76,59 @@ fn get_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> 
         &output_dir,
         live_fps,
         recording,
+        paused,
         replay_active,
         elapsed_sec,
         host_bytes,
     ))
 }
 
+/// NVIDIA ShadowPlay-style transient overlay flash: shows overlay for `ms` then hides
+/// automatically unless the user explicitly pinned the overlay open.
+fn flash_overlay(app: &AppHandle, ms: u64) {
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+    }
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        let pinned = app_clone
+            .state::<AppState>()
+            .overlay_pinned
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if !pinned
+            && let Some(win) = app_clone.get_webview_window("overlay")
+        {
+            let _ = win.hide();
+        }
+    });
+}
+
 #[tauri::command]
-fn start_recording(state: State<'_, AppState>) -> Result<String, String> {
+fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let cfg = state
         .settings
         .lock()
         .map(|s| s.clone())
         .map_err(|_| "Settings lock poisoned".to_string())?;
-    state.engine.start_recording(&cfg).map_err(|e| e.to_string())
+    let res = state.engine.start_recording(&cfg).map_err(|e| e.to_string())?;
+    flash_overlay(&app, 4000);
+    Ok(res)
 }
 
 #[tauri::command]
-fn stop_recording(state: State<'_, AppState>) -> Result<RecordingFinishInfo, String> {
-    state.engine.stop_recording().map_err(|e| e.to_string())
+fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingFinishInfo, String> {
+    let info = state.engine.stop_recording().map_err(|e| e.to_string())?;
+    flash_overlay(&app, 3000);
+    Ok(info)
+}
+
+#[tauri::command]
+fn toggle_pause_recording(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let paused = state.engine.toggle_pause().map_err(|e| e.to_string())?;
+    flash_overlay(&app, 3000);
+    Ok(paused)
 }
 
 #[tauri::command]
@@ -195,7 +231,10 @@ fn open_clip_external(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn close_overlay_window(app: AppHandle) -> Result<(), String> {
+async fn close_overlay_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .overlay_pinned
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.hide();
     }
@@ -203,13 +242,19 @@ async fn close_overlay_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn toggle_overlay_window(app: AppHandle) -> Result<bool, String> {
+async fn toggle_overlay_window(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("overlay") {
         let visible = win.is_visible().unwrap_or(false);
         if visible {
+            state
+                .overlay_pinned
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             let _ = win.hide();
             return Ok(false);
         }
+        state
+            .overlay_pinned
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = win.show();
         let _ = win.set_always_on_top(true);
         return Ok(true);
@@ -233,15 +278,18 @@ fn main() {
         engine,
         settings: Mutex::new(settings),
         telemetry: Mutex::new(TelemetryCollector::new()),
+        overlay_pinned: std::sync::atomic::AtomicBool::new(false),
     };
 
     tauri::Builder::default()
         .manage(app_state)
         .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "Open Pulse Capture", true, None::<&str>)?;
+            let open_i = MenuItem::with_id(app, "open", "Open Pulse Capture", true, None::<&str>)?;
+            let rec_i = MenuItem::with_id(app, "record", "Start / Stop Recording", true, None::<&str>)?;
+            let pause_i = MenuItem::with_id(app, "pause", "Pause / Resume Recording", true, None::<&str>)?;
             let overlay_i = MenuItem::with_id(app, "overlay", "Toggle Floating Overlay", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit Pulse Capture", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
+            let exit_i = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &rec_i, &pause_i, &overlay_i, &exit_i])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 let _ = TrayIconBuilder::new()
@@ -249,23 +297,52 @@ fn main() {
                     .tooltip("Pulse Capture")
                     .menu(&menu)
                     .on_menu_event(|app, event| match event.id.as_ref() {
-                        "show" => {
+                        "open" => {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
+                                let _ = w.unminimize();
                                 let _ = w.set_focus();
                             }
                         }
+                        "record" => {
+                            let state = app.state::<AppState>();
+                            if state.engine.is_recording() {
+                                let _ = state.engine.stop_recording();
+                                flash_overlay(app, 3000);
+                            } else if let Ok(cfg) = state.settings.lock().map(|s| s.clone()) {
+                                if state.engine.start_recording(&cfg).is_ok() {
+                                    flash_overlay(app, 4000);
+                                }
+                            }
+                        }
+                        "pause" => {
+                            let state = app.state::<AppState>();
+                            if state.engine.toggle_pause().is_ok() {
+                                flash_overlay(app, 3000);
+                            }
+                        }
                         "overlay" => {
+                            let state = app.state::<AppState>();
                             if let Some(w) = app.get_webview_window("overlay") {
                                 if w.is_visible().unwrap_or(false) {
+                                    state
+                                        .overlay_pinned
+                                        .store(false, std::sync::atomic::Ordering::Relaxed);
                                     let _ = w.hide();
                                 } else {
+                                    state
+                                        .overlay_pinned
+                                        .store(true, std::sync::atomic::Ordering::Relaxed);
                                     let _ = w.show();
                                     let _ = w.set_always_on_top(true);
                                 }
                             }
                         }
-                        "quit" => {
+                        "exit" => {
+                            let state = app.state::<AppState>();
+                            if state.engine.is_recording() {
+                                let _ = state.engine.stop_recording();
+                            }
                             app.exit(0);
                         }
                         _ => {}
@@ -280,6 +357,7 @@ fn main() {
                             let app = tray.app_handle();
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
+                                let _ = w.unminimize();
                                 let _ = w.set_focus();
                             }
                         }
@@ -289,10 +367,13 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Clicking the Close (X) button minimizes Pulse Capture to the System Tray
+            // so active recordings / Instant Replay keep running; use Tray -> Exit to quit.
             if window.label() == "main"
-                && let WindowEvent::CloseRequested { .. } = event
+                && let WindowEvent::CloseRequested { api, .. } = event
             {
-                window.app_handle().exit(0);
+                api.prevent_close();
+                let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -302,6 +383,7 @@ fn main() {
             get_telemetry,
             start_recording,
             stop_recording,
+            toggle_pause_recording,
             run_test_recording,
             set_replay_enabled,
             take_screenshot,

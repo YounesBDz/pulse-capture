@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   Cpu,
+  ExternalLink,
   Film,
   FolderOpen,
   HardDrive,
@@ -16,6 +17,7 @@ import {
   Mic,
   Monitor,
   Moon,
+  Pause,
   Pencil,
   Play,
   Radio,
@@ -30,7 +32,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { api, formatBytes, formatDuration } from "./api";
+import { api, clipMediaUrl, formatBytes, formatDuration } from "./api";
 import { FirstRunModal } from "./components/FirstRunModal";
 import { PulseLogo } from "./components/Logo";
 import type {
@@ -63,6 +65,7 @@ export default function App() {
   // Gallery state
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "video" | "screenshot">("all");
+  const [previewClip, setPreviewClip] = useState<ClipItem | null>(null);
   const [renaming, setRenaming] = useState<ClipItem | null>(null);
   const [renameText, setRenameText] = useState("");
 
@@ -247,7 +250,19 @@ export default function App() {
   }, [clips, filter, search]);
 
   const isRecording = telemetry?.recording ?? false;
+  const isPaused = telemetry?.paused ?? false;
   const theme = settings?.theme ?? "dark";
+
+  const togglePause = async () => {
+    try {
+      const next = await api.togglePauseRecording();
+      pushToast("info", next ? "Recording paused" : "Recording resumed");
+      const t = await api.getTelemetry();
+      setTelemetry(t);
+    } catch (e) {
+      pushToast("error", "Pause failed", String(e));
+    }
+  };
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg)] text-[var(--text)]">
@@ -443,6 +458,25 @@ export default function App() {
                         </>
                       )}
                     </button>
+
+                    {isRecording && (
+                      <button
+                        onClick={togglePause}
+                        className="px-4 py-4 rounded-2xl border border-[var(--border)] bg-[var(--raised)] hover:bg-[var(--border)] text-sm font-semibold flex items-center gap-2 cursor-pointer transition"
+                      >
+                        {isPaused ? (
+                          <>
+                            <Play className="w-4 h-4 text-[#34D399]" />
+                            Resume
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-4 h-4 text-[#FBBF24]" />
+                            Pause
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     {/* Instant Replay Switch */}
                     <button
@@ -788,18 +822,37 @@ export default function App() {
                         key={clip.id}
                         className="pulse-card p-4 flex flex-col gap-3"
                       >
-                        <div className="h-28 rounded-xl bg-[var(--raised)] border border-[var(--border)] flex items-center justify-center relative overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewClip(clip)}
+                          className="h-32 w-full rounded-xl bg-[var(--raised)] border border-[var(--border)] flex items-center justify-center relative overflow-hidden cursor-pointer group"
+                          title="Click to preview"
+                        >
                           {clip.kind === "video" ? (
-                            <Film className="w-8 h-8 text-[var(--primary)]/80" />
+                            <video
+                              src={clipMediaUrl(clip.path)}
+                              muted
+                              preload="metadata"
+                              className="w-full h-full object-cover"
+                            />
                           ) : (
-                            <ImageIcon className="w-8 h-8 text-[var(--accent)]/80" />
+                            <img
+                              src={clipMediaUrl(clip.path)}
+                              alt={clip.name}
+                              className="w-full h-full object-cover"
+                            />
                           )}
-                          <span className="absolute top-2.5 right-2.5 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md bg-black/55 text-white">
+                          <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                            <span className="p-2.5 rounded-full bg-black/70 text-white">
+                              <Play className="w-4 h-4 fill-white" />
+                            </span>
+                          </div>
+                          <span className="absolute top-2.5 right-2.5 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md bg-black/65 text-white tabular-nums">
                             {clip.kind === "video" && clip.durationSec
                               ? formatDuration(clip.durationSec)
                               : clip.kind}
                           </span>
-                        </div>
+                        </button>
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div
@@ -816,9 +869,9 @@ export default function App() {
                             </div>
                           </div>
                           <button
-                            onClick={() => api.openClipExternal(clip.path)}
+                            onClick={() => setPreviewClip(clip)}
                             className="p-2 rounded-lg bg-[var(--raised)] hover:bg-[var(--border)] cursor-pointer"
-                            title="Play / Open"
+                            title="Preview in app"
                           >
                             <Play className="w-3.5 h-3.5 text-[var(--accent)]" />
                           </button>
@@ -891,18 +944,37 @@ export default function App() {
                       key={clip.id}
                       className="pulse-card p-4 flex flex-col gap-3"
                     >
-                      <div className="h-36 rounded-xl bg-[var(--raised)] border border-[var(--border)] flex items-center justify-center relative">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewClip(clip)}
+                        className="h-40 w-full rounded-xl bg-[var(--raised)] border border-[var(--border)] flex items-center justify-center relative overflow-hidden cursor-pointer group"
+                        title="Click to preview"
+                      >
                         {clip.kind === "video" ? (
-                          <Film className="w-10 h-10 text-[var(--primary)]/80" />
+                          <video
+                            src={clipMediaUrl(clip.path)}
+                            muted
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
-                          <ImageIcon className="w-10 h-10 text-[var(--accent)]/80" />
+                          <img
+                            src={clipMediaUrl(clip.path)}
+                            alt={clip.name}
+                            className="w-full h-full object-cover"
+                          />
                         )}
-                        <span className="absolute bottom-2.5 right-2.5 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-black/60 text-white tabular-nums">
+                        <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                          <span className="p-3 rounded-full bg-black/70 text-white">
+                            <Play className="w-5 h-5 fill-white" />
+                          </span>
+                        </div>
+                        <span className="absolute bottom-2.5 right-2.5 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-black/65 text-white tabular-nums">
                           {clip.kind === "video" && clip.durationSec
                             ? formatDuration(clip.durationSec)
                             : "PNG"}
                         </span>
-                      </div>
+                      </button>
 
                       <div className="min-w-0">
                         <div
@@ -921,7 +993,7 @@ export default function App() {
 
                       <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]">
                         <button
-                          onClick={() => api.openClipExternal(clip.path)}
+                          onClick={() => setPreviewClip(clip)}
                           className="text-xs font-semibold text-[var(--accent)] hover:underline flex items-center gap-1.5 cursor-pointer"
                         >
                           <Play className="w-3.5 h-3.5" />
@@ -1304,6 +1376,72 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* In-App Video & Screenshot Preview Modal */}
+      {previewClip && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewClip(null)}
+        >
+          <div
+            className="pulse-card w-full max-w-4xl p-5 flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold truncate">
+                  {previewClip.name}
+                </h3>
+                <div className="text-xs text-[var(--muted)] mt-0.5">
+                  {formatBytes(previewClip.sizeBytes)}
+                  {previewClip.width && previewClip.height
+                    ? ` • ${previewClip.width}×${previewClip.height}`
+                    : ""}
+                  {previewClip.durationSec
+                    ? ` • ${formatDuration(previewClip.durationSec)}`
+                    : ""}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => api.openClipExternal(previewClip.path)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  External Player
+                </button>
+                <button
+                  onClick={() => setPreviewClip(null)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--raised)] cursor-pointer"
+                  aria-label="Close preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl overflow-hidden bg-black border border-[var(--border)] max-h-[68vh] flex items-center justify-center">
+              {previewClip.kind === "video" ? (
+                <video
+                  key={previewClip.path}
+                  src={clipMediaUrl(previewClip.path)}
+                  controls
+                  autoPlay
+                  className="w-full max-h-[68vh]"
+                />
+              ) : (
+                <img
+                  src={clipMediaUrl(previewClip.path)}
+                  alt={previewClip.name}
+                  className="max-w-full max-h-[68vh] object-contain"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Rename Dialog */}
       {renaming && (
