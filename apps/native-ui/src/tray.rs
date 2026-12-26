@@ -134,7 +134,7 @@ impl SystemTrayHandle {
 }
 
 fn load_tray_icon() -> Option<TrayIconImage> {
-    let bytes = include_bytes!("../../desktop/src-tauri/icons/icon.png");
+    let bytes = include_bytes!("../../../assets/brand/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     TrayIconImage::from_rgba(img.into_raw(), w, h).ok()

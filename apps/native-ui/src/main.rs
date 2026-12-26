@@ -2285,7 +2285,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn load_window_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!("../../desktop/src-tauri/icons/icon.png");
+    let bytes = include_bytes!("../../../assets/brand/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (width, height) = img.dimensions();
     Some(egui::IconData {

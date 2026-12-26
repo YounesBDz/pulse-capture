@@ -88,7 +88,7 @@ pub fn sora_font(size: f32) -> egui::FontId {
 
 /// Loads the embedded 256×256 Pulse Capture logo PNG as a GPU texture.
 pub fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let bytes = include_bytes!("../../desktop/src-tauri/icons/icon.png");
+    let bytes = include_bytes!("../../../assets/brand/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color_img = ColorImage::from_rgba_unmultiplied(size, img.as_raw());

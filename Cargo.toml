@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/pulse-capture-core",
-    "apps/desktop/src-tauri",
     "apps/native-ui",
 ]
 
