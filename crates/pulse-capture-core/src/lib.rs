@@ -1,4 +1,4 @@
-//! Pulse Capture core multimedia library.
+//! Pulse Capture v0.2.0 core multimedia library (100% Pure Rust).
 
 pub mod audio;
 pub mod capture;
