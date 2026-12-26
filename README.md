@@ -13,6 +13,7 @@
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0B0D14?style=for-the-badge&logo=windows&logoColor=22D3EE)](https://microsoft.com/windows)
 [![Universal GPU](https://img.shields.io/badge/GPU-NVENC%20%7C%20AMF%20%7C%20QSV%20%7C%20SW-0B0D14?style=for-the-badge&logo=nvidia&logoColor=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0%20+%20React-0B0D14?style=for-the-badge&logo=tauri&logoColor=22D3EE)](https://v2.tauri.app/)
+[![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=141826&color=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](#license)
 
 <br /><br />
