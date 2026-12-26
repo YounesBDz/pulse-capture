@@ -1,29 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
-    <linearGradient id="pulseGrad" x1="64" y1="64" x2="448" y2="448" gradientUnits="userSpaceOnUse">
+    <linearGradient id="recGrad" x1="48" y1="48" x2="464" y2="464" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#7C5CFF"/>
       <stop offset="100%" stop-color="#22D3EE"/>
     </linearGradient>
-    <linearGradient id="bgGrad" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#141826"/>
+    <linearGradient id="recBg" x1="48" y1="48" x2="464" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171C2E"/>
       <stop offset="100%" stop-color="#0B0D14"/>
     </linearGradient>
+    <radialGradient id="recDotGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FF6B85"/>
+      <stop offset="65%" stop-color="#FF4D6A"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </radialGradient>
   </defs>
-  <!-- Rounded Hexagon Base (reads cleanly down to 16px) -->
-  <path
-    d="M224 44.5C243.8 33.1 268.2 33.1 288 44.5L430.5 126.8C450.3 138.2 462.5 159.3 462.5 182.2V346.8C462.5 369.7 450.3 390.8 430.5 402.2L288 484.5C268.2 495.9 243.8 495.9 224 484.5L81.5 402.2C61.7 390.8 49.5 369.7 49.5 346.8V182.2C49.5 159.3 61.7 138.2 81.5 126.8L224 44.5Z"
-    fill="url(#bgGrad)"
-    stroke="url(#pulseGrad)"
-    stroke-width="32"
-    stroke-linejoin="round"
-  />
-  <!-- Pulse Wave ending in Record Dot -->
-  <path
-    d="M118 266H172L208 168L258 352L296 244L324 266H348"
-    stroke="url(#pulseGrad)"
-    stroke-width="36"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <circle cx="384" cy="266" r="32" fill="url(#pulseGrad)"/>
+
+  <!-- Dark Camera Housing Squircle -->
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#recBg)" stroke="#2A3148" stroke-width="16"/>
+
+  <!-- Viewfinder Recording Corner Brackets (bold for 16px legibility) -->
+  <path d="M112 178V132C112 121 121 112 132 112H178" stroke="url(#recGrad)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M334 112H380C391 112 400 121 400 132V178" stroke="url(#recGrad)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M400 334V380C400 391 391 400 380 400H334" stroke="url(#recGrad)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M178 400H132C121 400 112 391 112 380V334" stroke="url(#recGrad)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Outer Recording Ring -->
+  <circle cx="256" cy="256" r="108" stroke="url(#recGrad)" stroke-width="26"/>
+
+  <!-- Bold Center REC Dot -->
+  <circle cx="256" cy="256" r="62" fill="url(#recDotGlow)"/>
 </svg>

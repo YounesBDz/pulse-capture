@@ -15,32 +15,68 @@ export function PulseLogo({ size = 34, showWordmark = false }: LogoProps) {
       >
         <defs>
           <linearGradient
-            id="pulseLogoGrad"
-            x1="64"
-            y1="64"
-            x2="448"
-            y2="448"
+            id="pulseRecGrad"
+            x1="48"
+            y1="48"
+            x2="464"
+            y2="464"
             gradientUnits="userSpaceOnUse"
           >
             <stop offset="0%" stopColor="#7C5CFF" />
             <stop offset="100%" stopColor="#22D3EE" />
           </linearGradient>
+          <radialGradient id="pulseRecDot" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#FF6B85" />
+            <stop offset="65%" stopColor="#FF4D6A" />
+            <stop offset="100%" stopColor="#E11D48" />
+          </radialGradient>
         </defs>
-        <path
-          d="M224 44.5C243.8 33.1 268.2 33.1 288 44.5L430.5 126.8C450.3 138.2 462.5 159.3 462.5 182.2V346.8C462.5 369.7 450.3 390.8 430.5 402.2L288 484.5C268.2 495.9 243.8 495.9 224 484.5L81.5 402.2C61.7 390.8 49.5 369.7 49.5 346.8V182.2C49.5 159.3 61.7 138.2 81.5 126.8L224 44.5Z"
+        <rect
+          x="28"
+          y="28"
+          width="456"
+          height="456"
+          rx="112"
           fill="#141826"
-          stroke="url(#pulseLogoGrad)"
-          strokeWidth="32"
-          strokeLinejoin="round"
+          stroke="#2A3148"
+          strokeWidth="18"
         />
         <path
-          d="M118 266H172L208 168L258 352L296 244L324 266H348"
-          stroke="url(#pulseLogoGrad)"
-          strokeWidth="36"
+          d="M112 178V132C112 121 121 112 132 112H178"
+          stroke="url(#pulseRecGrad)"
+          strokeWidth="32"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="384" cy="266" r="32" fill="url(#pulseLogoGrad)" />
+        <path
+          d="M334 112H380C391 112 400 121 400 132V178"
+          stroke="url(#pulseRecGrad)"
+          strokeWidth="32"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M400 334V380C400 391 391 400 380 400H334"
+          stroke="url(#pulseRecGrad)"
+          strokeWidth="32"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M178 400H132C121 400 112 391 112 380V334"
+          stroke="url(#pulseRecGrad)"
+          strokeWidth="32"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle
+          cx="256"
+          cy="256"
+          r="108"
+          stroke="url(#pulseRecGrad)"
+          strokeWidth="28"
+        />
+        <circle cx="256" cy="256" r="62" fill="url(#pulseRecDot)" />
       </svg>
       {showWordmark && (
         <div className="flex flex-col leading-tight">
