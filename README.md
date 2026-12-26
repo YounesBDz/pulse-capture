@@ -22,6 +22,10 @@
 [![Download Portable Zip](https://img.shields.io/badge/⬇%20Download%20Portable%20(.zip)-v0.2.0-22D3EE?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x86_64.zip)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-34D399?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases)
 
+<br />
+
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/pulse-capture/)
+
 <br /><br />
 
 <img src="assets/readme/ui-real-home.png" alt="Pulse Capture Desktop UI" width="100%" />
