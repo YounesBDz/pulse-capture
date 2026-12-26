@@ -4,8 +4,8 @@
 
 <br />
 
-**A zero-copy, hardware-accelerated game recorder for Windows 10/11 built in Rust & Tauri 2.**
-*NVIDIA App-inspired glass UI • Windows.Graphics.Capture • Official NVENC D3D11 API • QPC Drift-Locked WASAPI AAC • Zero DLL Injection*
+**A universal, hardware-accelerated game recorder for every Windows 10/11 PC — built in Rust & Tauri 2.**
+*NVIDIA NVENC Zero-Copy • AMD AMF & Intel Quick Sync HW • Built-in Software H.264 Fallback • QPC Drift-Locked WASAPI AAC • Zero DLL Injection*
 
 <br />
 
@@ -26,7 +26,7 @@ Most screen recorders copy frames through system RAM, hook game processes with i
 | Capability | Pulse Capture |
 | :--- | :--- |
 | **Capture Pipeline** | `Windows.Graphics.Capture` free-threaded D3D11 frame pool (zero DLL injection, anti-cheat safe) |
-| **GPU Encoding** | Official NVIDIA NVENC API (`nvEncodeAPI64.dll`) with **zero-copy D3D11 BGRA → 4:2:0** (`host_bytes = 0`) |
+| **Universal GPU & CPU Support** | Auto-selects **NVIDIA NVENC Zero-Copy D3D11** (`host_bytes = 0`), **AMD AMF / Intel Quick Sync** (Media Foundation HW), or **Windows Software H.264** — works on **all Windows 10/11 PCs** |
 | **Optimus / Hybrid Laptops** | Explicitly binds the NVIDIA DXGI adapter without CUDA takeover — captures iGPU-wired displays cleanly |
 | **Audio & Sync** | WASAPI loopback + microphone → Media Foundation AAC-LC (48 kHz / 192 kbps), **QPC drift-locked (< 40 ms / 10 min)** |
 | **Desktop Experience** | Tauri 2 + React + Tailwind dark/light glass UI, local Sora/Inter fonts, floating always-on-top overlay, system tray |
@@ -123,7 +123,7 @@ Grab the latest verified build from [**GitHub Releases**](https://github.com/You
 ### Prerequisites
 - Windows 10 (1903+) or Windows 11
 - Rust stable toolchain (`1.85+`) & Node.js (`20+`)
-- NVIDIA GPU with current Game Ready / Studio driver (`nvEncodeAPI64.dll`)
+- Any Windows 10/11 GPU (NVIDIA gets zero-copy NVENC, AMD & Intel get hardware Media Foundation AMF/QSV, older laptops/VMs fall back to built-in Software H.264)
 
 ### 1. Run the Desktop App (`pulse-capture.exe`)
 
@@ -158,7 +158,7 @@ cargo run --release --bin pulse-proto -- --duration 10 --fps 60 --output clip.mp
 
 - [x] **Milestone 1** — Zero-copy WGC → NVENC D3D11 + WASAPI loopback/mic + Media Foundation AAC + QPC A/V sync (`< 40 ms / 10 min`)
 - [x] **Desktop UI & Brand** — Original SVG logo suite & `.ico`, NVIDIA-style Tauri 2 glass UI (Home, Gallery, Settings, Floating Overlay, First-Run, Light/Dark themes), runnable `pulse-capture.exe`
-- [ ] **Multi-Encoder Fallback** — HEVC/AV1 muxing, AMD AMF, Intel Quick Sync, and software fallback
+- [x] **Universal Encoder Fallback** — NVIDIA NVENC Zero-Copy → AMD AMF / Intel Quick Sync (Media Foundation HW) → Windows Software H.264 fallback (works on all Windows 10/11 PCs)
 - [ ] **Instant Replay Engine** — GOP-aligned rolling memory ring buffer (30 s – 20 min) & global hotkeys
 - [ ] **Installer & CI** — Signed NSIS installer and automated release pipeline
 

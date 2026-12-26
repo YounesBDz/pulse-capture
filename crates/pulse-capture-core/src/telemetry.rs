@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 use sysinfo::{Disks, System};
 
-use crate::d3d11::D3d11Context;
+use crate::d3d11::{D3d11Context, GpuVendor};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,9 +108,10 @@ impl Default for TelemetryCollector {
 }
 
 pub fn detect_gpu() -> GpuStatus {
-    match D3d11Context::create_nvidia() {
+    match D3d11Context::create_best() {
         Ok(ctx) => {
-            let nvenc_ok = ctx.to_nvenc_device().is_ok();
+            let nvenc_ok =
+                ctx.adapter_info.vendor == GpuVendor::Nvidia && ctx.to_nvenc_device().is_ok();
             GpuStatus {
                 name: ctx.adapter_info.name,
                 vram_mb: ctx.adapter_info.dedicated_vram_mb,
@@ -119,7 +120,7 @@ pub fn detect_gpu() -> GpuStatus {
             }
         }
         Err(_) => GpuStatus {
-            name: "Integrated / Non-NVIDIA GPU".into(),
+            name: "Standard Windows Graphics (Software H.264)".into(),
             vram_mb: 0,
             nvenc_available: false,
             zero_copy_ready: false,

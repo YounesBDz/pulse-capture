@@ -2,14 +2,15 @@
 
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, ID3D11Device,
     ID3D11DeviceContext, ID3D11Multithread,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
 };
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows_core::Interface;
@@ -17,12 +18,35 @@ use windows_core::Interface;
 use crate::error::{CaptureError, Result};
 
 const PCI_VENDOR_NVIDIA: u32 = 0x10DE;
+const PCI_VENDOR_AMD: u32 = 0x1002;
+const PCI_VENDOR_INTEL: u32 = 0x8086;
+
+/// GPU vendor classification for encoder backend selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Other,
+}
+
+impl GpuVendor {
+    pub fn from_pci_id(vendor_id: u32) -> Self {
+        match vendor_id {
+            PCI_VENDOR_NVIDIA => Self::Nvidia,
+            PCI_VENDOR_AMD => Self::Amd,
+            PCI_VENDOR_INTEL => Self::Intel,
+            _ => Self::Other,
+        }
+    }
+}
 
 /// Information about a DXGI GPU adapter.
 #[derive(Debug, Clone)]
 pub struct AdapterInfo {
     pub name: String,
     pub vendor_id: u32,
+    pub vendor: GpuVendor,
     pub device_id: u32,
     pub dedicated_vram_mb: u64,
 }
@@ -37,49 +61,89 @@ pub struct D3d11Context {
 }
 
 impl D3d11Context {
-    /// Creates a multithread-protected D3D11 device on the first NVIDIA GPU adapter.
-    ///
-    /// On hybrid Optimus laptops (e.g., Intel iGPU + NVIDIA dGPU), explicitly selecting the
-    /// NVIDIA DXGI adapter ensures NVENC zero-copy works while Windows.Graphics.Capture
-    /// transparently captures monitors attached to either GPU.
-    pub fn create_nvidia() -> Result<Self> {
+    /// Creates a multithread-protected D3D11 device on the best available GPU adapter:
+    /// prefers NVIDIA (for zero-copy NVENC), then AMD, then Intel, then any hardware/default GPU.
+    pub fn create_best() -> Result<Self> {
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
 
-        let mut selected: Option<(IDXGIAdapter1, AdapterInfo)> = None;
+        let mut candidates: Vec<(u8, IDXGIAdapter1, AdapterInfo)> = Vec::new();
         let mut idx = 0u32;
         while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
             idx += 1;
-            let desc = unsafe { adapter.GetDesc1()? };
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let is_software = (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
             let name_len = desc
                 .Description
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(desc.Description.len());
             let name = String::from_utf16_lossy(&desc.Description[..name_len]);
-            if desc.VendorId == PCI_VENDOR_NVIDIA {
-                let info = AdapterInfo {
-                    name,
-                    vendor_id: desc.VendorId,
-                    device_id: desc.DeviceId,
-                    dedicated_vram_mb: (desc.DedicatedVideoMemory as u64) / (1024 * 1024),
-                };
-                selected = Some((adapter, info));
-                break;
+            let vendor = GpuVendor::from_pci_id(desc.VendorId);
+            let priority = match (is_software, vendor) {
+                (false, GpuVendor::Nvidia) => 0,
+                (false, GpuVendor::Amd) => 1,
+                (false, GpuVendor::Intel) => 2,
+                (false, GpuVendor::Other) => 3,
+                (true, _) => 4,
+            };
+            let info = AdapterInfo {
+                name,
+                vendor_id: desc.VendorId,
+                vendor,
+                device_id: desc.DeviceId,
+                dedicated_vram_mb: (desc.DedicatedVideoMemory as u64) / (1024 * 1024),
+            };
+            candidates.push((priority, adapter, info));
+        }
+
+        candidates.sort_by_key(|(prio, _, _)| *prio);
+
+        for (_, adapter, info) in candidates {
+            if let Ok(ctx) = Self::from_adapter(Some(&adapter), info) {
+                return Ok(ctx);
             }
         }
 
-        let (adapter, adapter_info) = selected.ok_or(CaptureError::NoNvidiaAdapter)?;
+        // Ultimate fallback: default D3D11 hardware device.
+        let fallback_info = AdapterInfo {
+            name: "Default Windows GPU".into(),
+            vendor_id: 0,
+            vendor: GpuVendor::Other,
+            device_id: 0,
+            dedicated_vram_mb: 0,
+        };
+        Self::from_adapter(None, fallback_info)
+    }
 
+    /// Creates a multithread-protected D3D11 device specifically on an NVIDIA GPU adapter.
+    pub fn create_nvidia() -> Result<Self> {
+        let ctx = Self::create_best()?;
+        if ctx.adapter_info.vendor == GpuVendor::Nvidia {
+            Ok(ctx)
+        } else {
+            Err(CaptureError::NoNvidiaAdapter)
+        }
+    }
+
+    fn from_adapter(adapter: Option<&IDXGIAdapter1>, adapter_info: AdapterInfo) -> Result<Self> {
         let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut actual_level = D3D_FEATURE_LEVEL::default();
 
-        // SAFETY: Valid DXGI adapter, BGRA support enabled for WGC, multithreaded by default.
+        let driver_type = if adapter.is_some() {
+            D3D_DRIVER_TYPE_UNKNOWN
+        } else {
+            D3D_DRIVER_TYPE_HARDWARE
+        };
+
+        // SAFETY: Valid DXGI adapter (or default hardware), BGRA support enabled for WGC.
         unsafe {
             D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
+                adapter.map(|a| a.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>()).transpose()?.as_ref(),
+                driver_type,
                 windows::Win32::Foundation::HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&feature_levels),
@@ -97,7 +161,7 @@ impl D3d11Context {
             CaptureError::Pipeline("D3D11CreateDevice succeeded but returned null context".into())
         })?;
 
-        // Enable multithread protection on the immediate context so WGC + NVENC share it safely.
+        // Enable multithread protection on the immediate context so WGC + encoder share it safely.
         let multithread: ID3D11Multithread = context.cast()?;
         // SAFETY: Valid `ID3D11Multithread` interface from the immediate context.
         unsafe {

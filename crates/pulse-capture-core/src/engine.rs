@@ -21,8 +21,7 @@ use crate::audio::wasapi::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, W
 use crate::capture::WgcCaptureSession;
 use crate::clock::MasterClock;
 use crate::d3d11::D3d11Context;
-use crate::encoder::VideoEncoderConfig;
-use crate::encoder::nvenc::NvencD3d11Encoder;
+use crate::encoder::{UniversalVideoEncoder, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 use crate::muxer::PulseMp4Muxer;
 use crate::settings::AppSettings;
@@ -244,7 +243,7 @@ fn run_recording_inner(
     ready_tx: crossbeam_channel::Sender<Result<()>>,
 ) -> Result<(PathBuf, SyncReport)> {
     let init = (|| -> Result<_> {
-        let d3d = D3d11Context::create_nvidia()?;
+        let d3d = D3d11Context::create_best()?;
         let capture = start_capture_for_settings(&d3d, &settings)?;
 
         let enc_cfg = VideoEncoderConfig {
@@ -254,7 +253,7 @@ fn run_recording_inner(
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
         };
-        let video_encoder = NvencD3d11Encoder::new(&d3d, &enc_cfg)?;
+        let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
         let sps_pps = video_encoder.parameter_sets()?;
 
         let enable_audio = settings.audio_loopback || settings.audio_mic;
@@ -406,7 +405,7 @@ fn run_recording_inner(
                 .store(cur_fps.round() as u64, Ordering::Relaxed);
             counters
                 .host_bytes
-                .store(video_encoder.input_stats().host_bytes, Ordering::Relaxed);
+                .store(video_encoder.host_bytes(), Ordering::Relaxed);
             fps_window_start = Instant::now();
             fps_window_frames = 0;
         }
@@ -421,7 +420,7 @@ fn run_recording_inner(
         m.stop();
     }
 
-    for pkt in video_encoder.finish()? {
+    for pkt in video_encoder.finish(MasterClock::hns_to_90k(end_hns))? {
         sync_mon.record_video(pkt.pts_90k);
         muxer.write_video(pkt)?;
     }
@@ -432,15 +431,16 @@ fn run_recording_inner(
         }
     }
 
-    let stats = video_encoder.input_stats();
+    let host_bytes = video_encoder.host_bytes();
+    let registrations = video_encoder.registrations();
     let (total_v_90k, total_a_48k) = muxer.finish(MasterClock::hns_to_90k(end_hns))?;
     let report = sync_mon.build_report(
         wall_start.elapsed().as_secs_f64(),
         total_v_90k,
         total_a_48k,
         mixer.drift_corrections,
-        stats.host_bytes,
-        stats.registrations,
+        host_bytes,
+        registrations,
     );
     Ok((output_path, report))
 }
@@ -468,7 +468,7 @@ fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<
     // SAFETY: WinRT MTA for WGC screenshot thread.
     let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     let res = (|| -> Result<()> {
-        let d3d = D3d11Context::create_nvidia()?;
+        let d3d = D3d11Context::create_best()?;
         let capture = start_capture_for_settings(&d3d, settings)?;
         let frame = capture
             .frames()
