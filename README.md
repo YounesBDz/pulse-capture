@@ -15,11 +15,19 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0%20+%20React-0B0D14?style=for-the-badge&logo=tauri&logoColor=22D3EE)](https://v2.tauri.app/)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](#license)
 
+<br /><br />
+
+<img src="assets/readme/ui-showcase.jpg" alt="Pulse Capture UI/UX Showcase" width="100%" />
+
 </div>
 
 ---
 
 ## Why Pulse Capture?
+
+<p align="center">
+  <img src="assets/readme/why-pulse-capture.png" alt="Why Pulse Capture?" width="100%" />
+</p>
 
 Most screen recorders copy frames through system RAM, hook game processes with intrusive DLL injection, or drift out of audio sync during long sessions. **Pulse Capture** keeps the entire video pipeline on the GPU in pure Rust — never sending raw frames through the web UI and never injecting into games.
 
@@ -34,6 +42,10 @@ Most screen recorders copy frames through system RAM, hook game processes with i
 ---
 
 ## Speed, RAM & Overhead Comparison
+
+<p align="center">
+  <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
+</p>
 
 Pulse Capture is built in **pure Rust** with a lightweight **Tauri 2 (native WebView2)** shell instead of Electron, and keeps 100% of video frames on the GPU (`host_bytes = 0`).
 
