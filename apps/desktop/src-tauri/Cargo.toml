@@ -1,0 +1,17 @@
+[package]
+name = "pulse-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+pulse-capture-core = { path = "../../../crates/pulse-capture-core" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

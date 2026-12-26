@@ -1,0 +1,524 @@
+//! Thread-safe RecordingEngine driving live WGC + NVENC + WASAPI/AAC capture and screenshots.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use tracing::{error, info, warn};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_STAGING, ID3D11Resource, ID3D11Texture2D,
+};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
+use windows_core::Interface;
+
+use crate::audio::DriftLockedAudioMixer;
+use crate::audio::aac::{AAC_BITRATE_BPS, MfAacEncoder};
+use crate::audio::wasapi::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, WasapiSource};
+use crate::capture::WgcCaptureSession;
+use crate::clock::MasterClock;
+use crate::d3d11::D3d11Context;
+use crate::encoder::VideoEncoderConfig;
+use crate::encoder::nvenc::NvencD3d11Encoder;
+use crate::error::{CaptureError, Result};
+use crate::muxer::PulseMp4Muxer;
+use crate::settings::AppSettings;
+use crate::sync::{AvSyncMonitor, SyncReport};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingFinishInfo {
+    pub output_path: String,
+    pub duration_sec: f64,
+    pub video_frames: u64,
+    pub audio_frames: u64,
+    pub av_end_delta_ms: f64,
+    pub nvenc_host_bytes: u64,
+}
+
+struct ActiveSession {
+    stop_flag: Arc<AtomicBool>,
+    handle: JoinHandle<Result<(PathBuf, SyncReport)>>,
+    started_at: Instant,
+}
+
+/// Shared live counters readable by the UI telemetry poller without locking the capture loop.
+pub struct LiveCounters {
+    pub fps_tenths: AtomicU64,
+    pub host_bytes: AtomicU64,
+    pub replay_active: AtomicBool,
+}
+
+impl Default for LiveCounters {
+    fn default() -> Self {
+        Self {
+            fps_tenths: AtomicU64::new(0),
+            host_bytes: AtomicU64::new(0),
+            replay_active: AtomicBool::new(false),
+        }
+    }
+}
+
+/// High-level recording engine owned by the Tauri desktop backend.
+pub struct RecordingEngine {
+    active: Mutex<Option<ActiveSession>>,
+    pub counters: Arc<LiveCounters>,
+}
+
+impl RecordingEngine {
+    pub fn new() -> Self {
+        Self {
+            active: Mutex::new(None),
+            counters: Arc::new(LiveCounters::default()),
+        }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.active.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn elapsed_sec(&self) -> f64 {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.started_at.elapsed().as_secs_f64()))
+            .unwrap_or(0.0)
+    }
+
+    pub fn live_fps(&self) -> f32 {
+        self.counters.fps_tenths.load(Ordering::Relaxed) as f32 / 10.0
+    }
+
+    pub fn set_replay_active(&self, enabled: bool) {
+        self.counters.replay_active.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_replay_active(&self) -> bool {
+        self.counters.replay_active.load(Ordering::Relaxed)
+    }
+
+    /// Starts a live zero-copy NVENC recording into `settings.output_dir`.
+    pub fn start_recording(&self, settings: &AppSettings) -> Result<String> {
+        let mut guard = self
+            .active
+            .lock()
+            .map_err(|_| CaptureError::Pipeline("engine mutex poisoned".into()))?;
+        if guard.is_some() {
+            return Err(CaptureError::Pipeline("Recording is already active".into()));
+        }
+
+        let out_dir = settings.ensure_output_dir()?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let output_path = out_dir.join(format!("PulseCapture_{ts}.mp4"));
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop_flag);
+        let counters = Arc::clone(&self.counters);
+        let cfg = settings.clone();
+        let path_clone = output_path.clone();
+
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<()>>(1);
+
+        let handle = thread::Builder::new()
+            .name("pulse-recording-engine".into())
+            .spawn(move || run_recording_thread(cfg, path_clone, stop_clone, counters, ready_tx))
+            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn recording thread: {e}")))?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {
+                let path_str = output_path.to_string_lossy().into_owned();
+                *guard = Some(ActiveSession {
+                    stop_flag,
+                    handle,
+                    started_at: Instant::now(),
+                });
+                Ok(path_str)
+            }
+            Ok(Err(e)) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                Err(e)
+            }
+            Err(_) => {
+                stop_flag.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                Err(CaptureError::Pipeline(
+                    "Timed out starting capture pipeline".into(),
+                ))
+            }
+        }
+    }
+
+    /// Stops the active recording, flushes encoders, finalizes the MP4, and returns telemetry.
+    pub fn stop_recording(&self) -> Result<RecordingFinishInfo> {
+        let session = {
+            let mut guard = self
+                .active
+                .lock()
+                .map_err(|_| CaptureError::Pipeline("engine mutex poisoned".into()))?;
+            guard
+                .take()
+                .ok_or_else(|| CaptureError::Pipeline("No active recording to stop".into()))?
+        };
+
+        session.stop_flag.store(true, Ordering::Relaxed);
+        let joined = session
+            .handle
+            .join()
+            .map_err(|_| CaptureError::Pipeline("Recording thread panicked".into()))?;
+
+        self.counters.fps_tenths.store(0, Ordering::Relaxed);
+
+        let (path, report) = joined?;
+        Ok(RecordingFinishInfo {
+            output_path: path.to_string_lossy().into_owned(),
+            duration_sec: report.duration_sec,
+            video_frames: report.video_frames,
+            audio_frames: report.audio_frames,
+            av_end_delta_ms: report.av_end_delta_ms,
+            nvenc_host_bytes: report.nvenc_host_bytes,
+        })
+    }
+
+    /// Captures a single lossless PNG screenshot of the primary monitor via WGC.
+    pub fn take_screenshot(&self, settings: &AppSettings) -> Result<String> {
+        let out_dir = settings.ensure_output_dir()?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out_path = out_dir.join(format!("PulseScreenshot_{ts}.png"));
+
+        let path_clone = out_path.clone();
+        let handle = thread::Builder::new()
+            .name("pulse-screenshot".into())
+            .spawn(move || capture_png_screenshot(&path_clone))
+            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn screenshot thread: {e}")))?;
+
+        handle
+            .join()
+            .map_err(|_| CaptureError::Pipeline("Screenshot thread panicked".into()))??;
+
+        Ok(out_path.to_string_lossy().into_owned())
+    }
+}
+
+impl Default for RecordingEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn run_recording_thread(
+    settings: AppSettings,
+    output_path: PathBuf,
+    stop: Arc<AtomicBool>,
+    counters: Arc<LiveCounters>,
+    ready_tx: crossbeam_channel::Sender<Result<()>>,
+) -> Result<(PathBuf, SyncReport)> {
+    // SAFETY: Initialize WinRT MTA for this thread.
+    let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let res = run_recording_inner(settings, output_path, stop, counters, ready_tx);
+    if ro_ok {
+        // SAFETY: Matches `RoInitialize`.
+        unsafe { RoUninitialize() };
+    }
+    if let Err(ref e) = res {
+        error!(error = %e, "Recording thread exited with error");
+    }
+    res
+}
+
+fn run_recording_inner(
+    settings: AppSettings,
+    output_path: PathBuf,
+    stop: Arc<AtomicBool>,
+    counters: Arc<LiveCounters>,
+    ready_tx: crossbeam_channel::Sender<Result<()>>,
+) -> Result<(PathBuf, SyncReport)> {
+    let init = (|| -> Result<_> {
+        let d3d = D3d11Context::create_nvidia()?;
+        let capture = WgcCaptureSession::start_monitor(&d3d, 0)?;
+
+        let enc_cfg = VideoEncoderConfig {
+            width: capture.width,
+            height: capture.height,
+            fps: settings.fps.max(15),
+            bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
+            gop_seconds: 2,
+        };
+        let video_encoder = NvencD3d11Encoder::new(&d3d, &enc_cfg)?;
+        let sps_pps = video_encoder.parameter_sets()?;
+
+        let enable_audio = settings.audio_loopback || settings.audio_mic;
+        let loopback = if settings.audio_loopback {
+            match WasapiCapture::start(WasapiSource::SystemLoopback) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    warn!(error = %e, "WASAPI loopback unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mic = if settings.audio_mic {
+            match WasapiCapture::start(WasapiSource::Microphone) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    warn!(error = %e, "WASAPI mic unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let aac_encoder = if enable_audio {
+            Some(MfAacEncoder::new(
+                TARGET_SAMPLE_RATE,
+                TARGET_CHANNELS as u32,
+                AAC_BITRATE_BPS,
+            )?)
+        } else {
+            None
+        };
+
+        let muxer = PulseMp4Muxer::create(
+            &output_path,
+            capture.width as u16,
+            capture.height as u16,
+            settings.fps.max(15),
+            &sps_pps,
+            enable_audio,
+        )?;
+
+        Ok((capture, video_encoder, loopback, mic, aac_encoder, muxer))
+    })();
+
+    let (capture, mut video_encoder, mut loopback, mut mic, mut aac_encoder, mut muxer) = match init
+    {
+        Ok(v) => {
+            let _ = ready_tx.send(Ok(()));
+            v
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(CaptureError::Pipeline(e.to_string())));
+            return Err(e);
+        }
+    };
+
+    let mut mixer = DriftLockedAudioMixer::new(mic.is_some());
+    let mut sync_mon = AvSyncMonitor::default();
+
+    let first_frame = capture
+        .frames()
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|_| CaptureError::Pipeline("Timed out waiting for first WGC frame".into()))?;
+
+    if let Some(ref lb) = loopback {
+        while lb.chunks().try_recv().is_ok() {}
+    }
+    if let Some(ref m) = mic {
+        while m.chunks().try_recv().is_ok() {}
+    }
+
+    let clock = MasterClock::start_now();
+    let wall_start = Instant::now();
+    let fps = settings.fps.max(15);
+    let min_frame_interval_hns = 10_000_000i64 / (fps as i64);
+
+    for pkt in video_encoder.encode_texture(&first_frame.texture, 0, true)? {
+        sync_mon.record_video(pkt.pts_90k);
+        muxer.write_video(pkt)?;
+    }
+    let mut last_video_hns: i64 = 0;
+    let mut last_texture = first_frame.texture;
+
+    let mut fps_window_start = Instant::now();
+    let mut fps_window_frames = 1u64;
+
+    info!(output = %output_path.display(), "Engine recording loop started");
+
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(ref lb) = loopback {
+            while let Ok(chunk) = lb.chunks().try_recv() {
+                mixer.push_loopback(chunk);
+            }
+        }
+        if let Some(ref m) = mic {
+            while let Ok(chunk) = m.chunks().try_recv() {
+                mixer.push_mic(chunk);
+            }
+        }
+
+        match capture.frames().recv_timeout(Duration::from_millis(6)) {
+            Ok(frame) => {
+                let rel_hns = clock.relative_hns(frame.system_relative_time_hns);
+                if rel_hns - last_video_hns >= (min_frame_interval_hns * 85) / 100 {
+                    let pts_90k = MasterClock::hns_to_90k(rel_hns);
+                    for pkt in video_encoder.encode_texture(&frame.texture, pts_90k, false)? {
+                        sync_mon.record_video(pkt.pts_90k);
+                        muxer.write_video(pkt)?;
+                        fps_window_frames += 1;
+                    }
+                    last_video_hns = rel_hns;
+                    last_texture = frame.texture;
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                let now_hns = clock.elapsed_hns();
+                let keepalive_hns = (min_frame_interval_hns * 2).max(333_333);
+                if now_hns - last_video_hns >= keepalive_hns {
+                    let pts_90k = MasterClock::hns_to_90k(now_hns);
+                    for pkt in video_encoder.encode_texture(&last_texture, pts_90k, false)? {
+                        sync_mon.record_video(pkt.pts_90k);
+                        muxer.write_video(pkt)?;
+                        fps_window_frames += 1;
+                    }
+                    last_video_hns = now_hns;
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if let Some(ref mut aac) = aac_encoder {
+            let elapsed_hns = clock.elapsed_hns();
+            for (pts_48k, pcm_f32) in mixer.drain_due_frames(elapsed_hns) {
+                for pkt in aac.encode_f32(&pcm_f32, pts_48k)? {
+                    sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);
+                    muxer.write_audio(&pkt)?;
+                }
+            }
+        }
+
+        let dt = fps_window_start.elapsed().as_secs_f64();
+        if dt >= 0.5 {
+            let cur_fps = (fps_window_frames as f64 / dt) * 10.0;
+            counters
+                .fps_tenths
+                .store(cur_fps.round() as u64, Ordering::Relaxed);
+            counters
+                .host_bytes
+                .store(video_encoder.input_stats().host_bytes, Ordering::Relaxed);
+            fps_window_start = Instant::now();
+            fps_window_frames = 0;
+        }
+    }
+
+    let end_hns = clock.elapsed_hns();
+    capture.stop();
+    if let Some(ref mut lb) = loopback {
+        lb.stop();
+    }
+    if let Some(ref mut m) = mic {
+        m.stop();
+    }
+
+    for pkt in video_encoder.finish()? {
+        sync_mon.record_video(pkt.pts_90k);
+        muxer.write_video(pkt)?;
+    }
+    if let Some(ref mut aac) = aac_encoder {
+        for pkt in aac.finish()? {
+            sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);
+            muxer.write_audio(&pkt)?;
+        }
+    }
+
+    let stats = video_encoder.input_stats();
+    let (total_v_90k, total_a_48k) = muxer.finish(MasterClock::hns_to_90k(end_hns))?;
+    let report = sync_mon.build_report(
+        wall_start.elapsed().as_secs_f64(),
+        total_v_90k,
+        total_a_48k,
+        mixer.drift_corrections,
+        stats.host_bytes,
+        stats.registrations,
+    );
+    Ok((output_path, report))
+}
+
+fn capture_png_screenshot(out_path: &PathBuf) -> Result<()> {
+    // SAFETY: WinRT MTA for WGC screenshot thread.
+    let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let res = (|| -> Result<()> {
+        let d3d = D3d11Context::create_nvidia()?;
+        let capture = WgcCaptureSession::start_monitor(&d3d, 0)?;
+        let frame = capture
+            .frames()
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| CaptureError::Pipeline("Timed out waiting for screenshot frame".into()))?;
+        capture.stop();
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: Valid `ID3D11Texture2D`.
+        unsafe { frame.texture.GetDesc(&mut desc) };
+        let w = desc.Width;
+        let h = desc.Height;
+
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: desc.Format,
+            SampleDesc: desc.SampleDesc,
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut staging: Option<ID3D11Texture2D> = None;
+        // SAFETY: Standard staging texture creation for single screenshot readback.
+        unsafe {
+            d3d.device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+        }
+        let staging = staging
+            .ok_or_else(|| CaptureError::Pipeline("CreateTexture2D returned null staging".into()))?;
+
+        let src_res: ID3D11Resource = frame.texture.cast()?;
+        let dst_res: ID3D11Resource = staging.cast()?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+
+        // SAFETY: Copy GPU texture to staging and map for CPU read.
+        let rgba = unsafe {
+            d3d.context.CopyResource(&dst_res, &src_res);
+            d3d.context
+                .Map(&dst_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            let pitch = mapped.RowPitch as usize;
+            let base = mapped.pData as *const u8;
+            for y in 0..h as usize {
+                let row = std::slice::from_raw_parts(base.add(y * pitch), (w as usize) * 4);
+                let dst_row = &mut rgba[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
+                for x in 0..w as usize {
+                    let i = x * 4;
+                    dst_row[i] = row[i + 2]; // R
+                    dst_row[i + 1] = row[i + 1]; // G
+                    dst_row[i + 2] = row[i]; // B
+                    dst_row[i + 3] = 255; // A
+                }
+            }
+            d3d.context.Unmap(&dst_res, 0);
+            rgba
+        };
+
+        image::save_buffer(out_path, &rgba, w, h, image::ColorType::Rgba8)
+            .map_err(|e| CaptureError::Pipeline(format!("PNG save failed: {e}")))?;
+        Ok(())
+    })();
+
+    if ro_ok {
+        // SAFETY: Matches `RoInitialize`.
+        unsafe { RoUninitialize() };
+    }
+    res
+}

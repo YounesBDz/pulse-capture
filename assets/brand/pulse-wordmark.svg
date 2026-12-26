@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" fill="none">
+  <defs>
+    <linearGradient id="pulseGradW" x1="16" y1="16" x2="144" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C5CFF"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="bgGradW" x1="16" y1="16" x2="144" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141826"/>
+      <stop offset="100%" stop-color="#0B0D14"/>
+    </linearGradient>
+  </defs>
+  <!-- Icon -->
+  <g transform="translate(8, 8) scale(0.28125)">
+    <path
+      d="M224 44.5C243.8 33.1 268.2 33.1 288 44.5L430.5 126.8C450.3 138.2 462.5 159.3 462.5 182.2V346.8C462.5 369.7 450.3 390.8 430.5 402.2L288 484.5C268.2 495.9 243.8 495.9 224 484.5L81.5 402.2C61.7 390.8 49.5 369.7 49.5 346.8V182.2C49.5 159.3 61.7 138.2 81.5 126.8L224 44.5Z"
+      fill="url(#bgGradW)"
+      stroke="url(#pulseGradW)"
+      stroke-width="34"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M118 266H172L208 168L258 352L296 244L324 266H348"
+      stroke="url(#pulseGradW)"
+      stroke-width="38"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <circle cx="384" cy="266" r="34" fill="url(#pulseGradW)"/>
+  </g>
+  <!-- Wordmark -->
+  <text x="176" y="92" font-family="'Sora', 'Segoe UI', system-ui, sans-serif" font-size="54" font-weight="700" letter-spacing="-1.2" fill="#F4F6FB">
+    Pulse <tspan fill="url(#pulseGradW)">Capture</tspan>
+  </text>
+  <text x="178" y="124" font-family="'Inter', 'Segoe UI', system-ui, sans-serif" font-size="16" font-weight="500" letter-spacing="2.4" fill="#9AA3BA">
+    ZERO-COPY WINDOWS GAME RECORDER
+  </text>
+</svg>

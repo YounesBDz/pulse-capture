@@ -1,0 +1,280 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use pulse_capture_core::engine::{RecordingEngine, RecordingFinishInfo};
+use pulse_capture_core::gallery::{self, ClipItem};
+use pulse_capture_core::settings::AppSettings;
+use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+struct AppState {
+    engine: RecordingEngine,
+    settings: Mutex<AppSettings>,
+    telemetry: Mutex<TelemetryCollector>,
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".into())
+}
+
+#[tauri::command]
+fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<AppSettings, String> {
+    settings.save().map_err(|e| e.to_string())?;
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    *guard = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+fn get_gpu_status(state: State<'_, AppState>) -> Result<GpuStatus, String> {
+    state
+        .telemetry
+        .lock()
+        .map(|t| t.gpu_status())
+        .map_err(|_| "Telemetry lock poisoned".into())
+}
+
+#[tauri::command]
+fn get_telemetry(state: State<'_, AppState>) -> Result<SystemTelemetry, String> {
+    let output_dir = state
+        .settings
+        .lock()
+        .map(|s| s.output_dir.clone())
+        .unwrap_or_default();
+    let live_fps = state.engine.live_fps();
+    let recording = state.engine.is_recording();
+    let replay_active = state.engine.is_replay_active();
+    let elapsed_sec = state.engine.elapsed_sec();
+    let host_bytes = state
+        .engine
+        .counters
+        .host_bytes
+        .load(std::sync::atomic::Ordering::Relaxed);
+
+    let mut tel = state
+        .telemetry
+        .lock()
+        .map_err(|_| "Telemetry lock poisoned".to_string())?;
+    Ok(tel.sample(
+        &output_dir,
+        live_fps,
+        recording,
+        replay_active,
+        elapsed_sec,
+        host_bytes,
+    ))
+}
+
+#[tauri::command]
+fn start_recording(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    state.engine.start_recording(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_recording(state: State<'_, AppState>) -> Result<RecordingFinishInfo, String> {
+    state.engine.stop_recording().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn run_test_recording(state: State<'_, AppState>) -> Result<RecordingFinishInfo, String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    state
+        .engine
+        .start_recording(&cfg)
+        .map_err(|e| e.to_string())?;
+    std::thread::sleep(Duration::from_secs(3));
+    state.engine.stop_recording().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_replay_enabled(state: State<'_, AppState>, enabled: bool) -> Result<bool, String> {
+    state.engine.set_replay_active(enabled);
+    if let Ok(mut guard) = state.settings.lock() {
+        guard.replay_enabled = enabled;
+        let _ = guard.save();
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn take_screenshot(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    state.engine.take_screenshot(&cfg).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_clips(state: State<'_, AppState>) -> Result<Vec<ClipItem>, String> {
+    let dir = state
+        .settings
+        .lock()
+        .map(|s| PathBuf::from(&s.output_dir))
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    gallery::list_clips(&dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_clip(old_path: String, new_stem: String) -> Result<String, String> {
+    gallery::rename_clip(&PathBuf::from(old_path), &new_stem)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_clip(path: String) -> Result<(), String> {
+    gallery::delete_clip(&PathBuf::from(path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_output_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    let dir = cfg.ensure_output_dir().map_err(|e| e.to_string())?;
+    let _ = Command::new("explorer").arg(dir).spawn();
+    Ok(())
+}
+
+#[tauri::command]
+fn open_clip_external(path: String) -> Result<(), String> {
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", &path])
+        .spawn();
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_overlay_window(app: AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.close();
+        return Ok(false);
+    }
+    WebviewWindowBuilder::new(
+        &app,
+        "overlay",
+        WebviewUrl::App("index.html?view=overlay".into()),
+    )
+    .title("Pulse Capture Overlay")
+    .inner_size(276.0, 56.0)
+    .position(32.0, 32.0)
+    .resizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let settings = AppSettings::load();
+    let engine = RecordingEngine::new();
+    engine.set_replay_active(settings.replay_enabled);
+
+    let app_state = AppState {
+        engine,
+        settings: Mutex::new(settings),
+        telemetry: Mutex::new(TelemetryCollector::new()),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .setup(|app| {
+            let show_i = MenuItem::with_id(app, "show", "Open Pulse Capture", true, None::<&str>)?;
+            let overlay_i = MenuItem::with_id(app, "overlay", "Toggle Floating Overlay", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit Pulse Capture", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                let _ = TrayIconBuilder::new()
+                    .icon(icon)
+                    .tooltip("Pulse Capture")
+                    .menu(&menu)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "overlay" => {
+                            let _ = toggle_overlay_window(app.clone());
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app = tray.app_handle();
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    })
+                    .build(app);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            get_gpu_status,
+            get_telemetry,
+            start_recording,
+            stop_recording,
+            run_test_recording,
+            set_replay_enabled,
+            take_screenshot,
+            list_clips,
+            rename_clip,
+            delete_clip,
+            open_output_folder,
+            open_clip_external,
+            toggle_overlay_window,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Pulse Capture");
+}
