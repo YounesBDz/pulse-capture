@@ -12,8 +12,7 @@ use pulse_capture_core::settings::{self, AppSettings};
 use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::window::Color;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State, WindowEvent};
 
 struct AppState {
     engine: RecordingEngine,
@@ -196,34 +195,26 @@ fn open_clip_external(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn close_overlay_window(app: AppHandle) -> Result<(), String> {
+async fn close_overlay_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("overlay") {
-        let _ = win.close();
+        let _ = win.hide();
     }
     Ok(())
 }
 
 #[tauri::command]
-fn toggle_overlay_window(app: AppHandle) -> Result<bool, String> {
+async fn toggle_overlay_window(app: AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("overlay") {
-        let _ = win.close();
-        return Ok(false);
+        let visible = win.is_visible().unwrap_or(false);
+        if visible {
+            let _ = win.hide();
+            return Ok(false);
+        }
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        return Ok(true);
     }
-    // Use plain `index.html` (no query string) so Tauri custom-protocol always resolves it,
-    // and set dark background `#0B0D14` so WebView2 never flashes white.
-    // Frontend detects the overlay via `getCurrentWebviewWindow().label === "overlay"`.
-    WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("index.html".into()))
-        .title("Pulse Capture Overlay")
-        .inner_size(310.0, 56.0)
-        .position(32.0, 32.0)
-        .resizable(false)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .background_color(Color(11, 13, 20, 255))
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+    Err("Overlay window not initialized".into())
 }
 
 fn main() {
@@ -265,7 +256,14 @@ fn main() {
                             }
                         }
                         "overlay" => {
-                            let _ = toggle_overlay_window(app.clone());
+                            if let Some(w) = app.get_webview_window("overlay") {
+                                if w.is_visible().unwrap_or(false) {
+                                    let _ = w.hide();
+                                } else {
+                                    let _ = w.show();
+                                    let _ = w.set_always_on_top(true);
+                                }
+                            }
                         }
                         "quit" => {
                             app.exit(0);
@@ -289,6 +287,13 @@ fn main() {
                     .build(app);
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let WindowEvent::CloseRequested { .. } = event
+            {
+                window.app_handle().exit(0);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
