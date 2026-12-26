@@ -19,44 +19,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install frontend dependencies & build UI
-        working-directory: apps/desktop
-        run: |
-          npm ci
-          npm run build
+      - name: Build Pulse Capture (Pure Rust Native GUI)
+        run: cargo build --release -p pulse-capture-native
 
-      - name: Build Tauri 2 Windows NSIS (.exe) installer
-        working-directory: apps/desktop
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+      - name: Run core tests
+        run: cargo test -p pulse-capture-core
 
-      - name: Package installer, portable zip, and SHA256SUMS.txt
+      - name: Build Windows NSIS (.exe) installer, portable zip, and SHA256SUMS.txt
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.1.1" }
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.2.0" }
           $ver = $tag.TrimStart('v')
-          $out = "release-artifacts"
+          $out = Join-Path $PWD "release-artifacts"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-          $nsis = Get-ChildItem "target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
-          if (-not $nsis) { throw "NSIS setup .exe not found!" }
           $installerOut = Join-Path $out "PulseCapture-$ver-Windows-x64-Setup.exe"
-          Copy-Item $nsis.FullName $installerOut -Force
+          makensis /DVERSION="$ver" /DOUTFILE="$installerOut" installer\pulse-capture.nsi
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
+
+          $stage = Join-Path $out "portable-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\pulse-capture-native.exe" (Join-Path $stage "PulseCapture.exe") -Force
+          Copy-Item "LICENSE-MIT" $stage -Force
+          Copy-Item "LICENSE-APACHE" $stage -Force
 
           $zipOut = Join-Path $out "PulseCapture-$ver-Windows-x86_64.zip"
-          Compress-Archive -Path "target\release\pulse-capture.exe" -DestinationPath $zipOut -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
+          Remove-Item $stage -Recurse -Force
 
           $lines = @()
           foreach ($f in @($installerOut, $zipOut)) {

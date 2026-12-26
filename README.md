@@ -4,31 +4,31 @@
 
 <br />
 
-**A universal, hardware-accelerated game recorder for every Windows 10/11 PC — built in Rust & Tauri 2.**
-*NVIDIA NVENC Zero-Copy • AMD AMF & Intel Quick Sync HW • Built-in Software H.264 Fallback • GOP Instant Replay • QPC Drift-Locked WASAPI AAC • Zero DLL Injection*
+**A universal, hardware-accelerated game recorder for every Windows 10/11 PC — 100% Pure Rust.**
+*Native GPU UI (Zero WebView2 / Zero Electron) • NVIDIA NVENC Zero-Copy • AMD AMF & Intel Quick Sync HW • Built-in Software H.264 Fallback • GOP Instant Replay • QPC Drift-Locked WASAPI AAC • Zero DLL Injection*
 
 <br />
 
-[![Rust](https://img.shields.io/badge/Rust-2024%20Stable-0B0D14?style=for-the-badge&logo=rust&logoColor=7C5CFF)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-2024%20Pure%20Native-0B0D14?style=for-the-badge&logo=rust&logoColor=7C5CFF)](https://www.rust-lang.org/)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0B0D14?style=for-the-badge&logo=windows&logoColor=22D3EE)](https://microsoft.com/windows)
 [![Universal GPU](https://img.shields.io/badge/GPU-NVENC%20%7C%20AMF%20%7C%20QSV%20%7C%20SW-0B0D14?style=for-the-badge&logo=nvidia&logoColor=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
-[![Tauri 2](https://img.shields.io/badge/Tauri-2.0%20+%20React-0B0D14?style=for-the-badge&logo=tauri&logoColor=22D3EE)](https://v2.tauri.app/)
+[![Zero WebView2](https://img.shields.io/badge/GUI-Zero%20WebView2-0B0D14?style=for-the-badge&logoColor=22D3EE)](#speed-ram--overhead-comparison)
 [![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=141826&color=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](#license)
 
 <br /><br />
 
-[![Download Windows Installer](https://img.shields.io/badge/⬇%20Download%20Windows%20Installer%20(.exe)-v0.1.4-7C5CFF?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x64-Setup.exe)
-[![Download Portable Zip](https://img.shields.io/badge/⬇%20Download%20Portable%20(.zip)-v0.1.4-22D3EE?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x86_64.zip)
+[![Download Windows Installer](https://img.shields.io/badge/⬇%20Download%20Windows%20Installer%20(.exe)-v0.2.0-7C5CFF?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x64-Setup.exe)
+[![Download Portable Zip](https://img.shields.io/badge/⬇%20Download%20Portable%20(.zip)-v0.2.0-22D3EE?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x86_64.zip)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-34D399?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br /><br />
 
-<img src="assets/readme/ui-real-home.png" alt="Pulse Capture Real Desktop UI" width="100%" />
+<img src="assets/readme/ui-real-home.png" alt="Pulse Capture Desktop UI" width="100%" />
 
 <br /><br />
 
-<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture Floating Game Overlay" width="100%" />
+<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture Floating Overlay, Built-In Player and System Tray" width="100%" />
 
 </div>
 
@@ -48,7 +48,7 @@
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
 
-> **Note:** Pulse Capture numbers reflect the native Rust + Tauri 2 release build (`11.6 MB` binary, verified `host_bytes = 0` on RTX 4050). Competitor ranges reflect typical observed Windows 11 footprints and vary with plugins, scenes, and replay buffer duration.
+> **Note:** Pulse Capture v0.2.0 numbers reflect the 100% Pure Rust native GUI release build (`~18.6 MB` standalone executable, zero WebView2/Chromium, verified `host_bytes = 0` on RTX 4050). Competitor ranges reflect typical observed Windows 11 footprints and vary with plugins, scenes, and replay buffer duration.
 
 ---
 
@@ -87,7 +87,7 @@ flowchart LR
     MIX --> AAC["Media Foundation AAC-LC"]
     ENC -->|"90 kHz PTS"| OUT["MP4 Muxer / GOP Replay Ring"]
     AAC -->|"48 kHz PTS"| OUT
-    OUT -.->|"Telemetry & Metadata Only"| UI["Tauri 2 + React Glass UI"]
+    OUT -.->|"Telemetry & Metadata Only"| UI["Pure Rust Native GPU UI (Zero WebView2)"]
 ```
 
 ---
@@ -96,26 +96,22 @@ flowchart LR
 
 Every release is automatically built by GitHub Actions on `windows-latest` with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and `SHA256SUMS.txt`.
 
-- **Windows 10/11 Installer (Recommended):** [PulseCapture-0.1.4-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x64-Setup.exe)
-- **Portable Executable (No Install):** [PulseCapture-0.1.4-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x86_64.zip)
-- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- **Windows 10/11 Installer (Recommended):** [PulseCapture-0.2.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x64-Setup.exe)
+- **Portable Executable (No Install):** [PulseCapture-0.2.0-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x86_64.zip)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
 ## Build From Source
+
+No Node.js, no Electron, no WebView2 SDK required — just Rust stable on Windows 10/11:
+
 ```powershell
-# 1. Build frontend & icons
-cd apps\desktop
-npm install
-npm run gen:icons
-npm run build
+# 1. Build Pulse Capture (Pure Rust Native GUI)
+cargo build --release -p pulse-capture-native
 
-# 2. Build standalone Windows executable
-cd ..\..
-cargo build --release -p pulse-capture
-
-# 3. Launch Pulse Capture
-.\target\release\pulse-capture.exe
+# 2. Launch Pulse Capture
+.\target\release\pulse-capture-native.exe
 ```
 
 ### Run Tests & CLI Prototype
