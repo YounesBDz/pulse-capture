@@ -13,7 +13,13 @@
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0B0D14?style=for-the-badge&logo=windows&logoColor=22D3EE)](https://microsoft.com/windows)
 [![Universal GPU](https://img.shields.io/badge/GPU-NVENC%20%7C%20AMF%20%7C%20QSV%20%7C%20SW-0B0D14?style=for-the-badge&logo=nvidia&logoColor=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.0%20+%20React-0B0D14?style=for-the-badge&logo=tauri&logoColor=22D3EE)](https://v2.tauri.app/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](LICENSE)
+[![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](#license)
+
+<br /><br />
+
+[![Download Windows Installer](https://img.shields.io/badge/⬇%20Download%20Windows%20Installer%20(.exe)-v0.1.4-7C5CFF?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x64-Setup.exe)
+[![Download Portable Zip](https://img.shields.io/badge/⬇%20Download%20Portable%20(.zip)-v0.1.4-22D3EE?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x86_64.zip)
+[![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-34D399?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br /><br />
 
@@ -85,14 +91,17 @@ flowchart LR
 
 ---
 
-## Quick Start
+## Download
 
-### Option A — Download Windows Installer (Recommended)
-Grab the latest verified build from [**GitHub Releases**](https://github.com/YounesBDz/pulse-capture/releases):
-- **Installer**: `PulseCapture-*-Windows-x64-Setup.exe` (NSIS installer, built by GitHub Actions with `actions/attest-build-provenance`)
-- **Portable**: `PulseCapture-*-Windows-x86_64.zip` (unzip & run `pulse-capture.exe`)
+Every release is automatically built by GitHub Actions on `windows-latest` with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and `SHA256SUMS.txt`.
 
-### Option B — Build From Source
+- **Windows 10/11 Installer (Recommended):** [PulseCapture-0.1.4-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x64-Setup.exe)
+- **Portable Executable (No Install):** [PulseCapture-0.1.4-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/PulseCapture-0.1.4-Windows-x86_64.zip)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.1.4/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+
+---
+
+## Build From Source
 ```powershell
 # 1. Build frontend & icons
 cd apps\desktop
@@ -118,4 +127,9 @@ cargo run --release --bin pulse-proto -- --duration 10 --fps 60 --output clip.mp
 
 ## License
 
-Licensed under the [**MIT License**](LICENSE).
+Dual-licensed under either of:
+
+- [**MIT License**](LICENSE-MIT)
+- [**Apache License, Version 2.0**](LICENSE-APACHE)
+
+at your option.
