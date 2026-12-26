@@ -5,12 +5,14 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use pulse_capture_core::capture::{self, CaptureSources};
 use pulse_capture_core::engine::{RecordingEngine, RecordingFinishInfo};
 use pulse_capture_core::gallery::{self, ClipItem};
-use pulse_capture_core::settings::AppSettings;
+use pulse_capture_core::settings::{self, AppSettings};
 use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::Color;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct AppState {
@@ -152,6 +154,16 @@ fn delete_clip(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn list_capture_sources() -> Result<CaptureSources, String> {
+    capture::enumerate_sources().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pick_folder(title: Option<String>) -> Option<String> {
+    settings::pick_folder_dialog(title.as_deref().unwrap_or("Select Output Folder"))
+}
+
+#[tauri::command]
 fn open_output_folder(state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state
         .settings
@@ -159,6 +171,18 @@ fn open_output_folder(state: State<'_, AppState>) -> Result<(), String> {
         .map(|s| s.clone())
         .map_err(|_| "Settings lock poisoned".to_string())?;
     let dir = cfg.ensure_output_dir().map_err(|e| e.to_string())?;
+    let _ = Command::new("explorer").arg(dir).spawn();
+    Ok(())
+}
+
+#[tauri::command]
+fn open_replay_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "Settings lock poisoned".to_string())?;
+    let dir = cfg.ensure_replay_dir().map_err(|e| e.to_string())?;
     let _ = Command::new("explorer").arg(dir).spawn();
     Ok(())
 }
@@ -172,25 +196,33 @@ fn open_clip_external(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn close_overlay_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("overlay") {
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn toggle_overlay_window(app: AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("overlay") {
         let _ = win.close();
         return Ok(false);
     }
-    WebviewWindowBuilder::new(
-        &app,
-        "overlay",
-        WebviewUrl::App("index.html?view=overlay".into()),
-    )
-    .title("Pulse Capture Overlay")
-    .inner_size(276.0, 56.0)
-    .position(32.0, 32.0)
-    .resizable(false)
-    .decorations(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .build()
-    .map_err(|e| e.to_string())?;
+    // Use plain `index.html` (no query string) so Tauri custom-protocol always resolves it,
+    // and set dark background `#0B0D14` so WebView2 never flashes white.
+    // Frontend detects the overlay via `getCurrentWebviewWindow().label === "overlay"`.
+    WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("index.html".into()))
+        .title("Pulse Capture Overlay")
+        .inner_size(310.0, 56.0)
+        .position(32.0, 32.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .background_color(Color(11, 13, 20, 255))
+        .build()
+        .map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -271,8 +303,12 @@ fn main() {
             list_clips,
             rename_clip,
             delete_clip,
+            list_capture_sources,
+            pick_folder,
             open_output_folder,
+            open_replay_folder,
             open_clip_external,
+            close_overlay_window,
             toggle_overlay_window,
         ])
         .run(tauri::generate_context!())

@@ -186,7 +186,7 @@ impl RecordingEngine {
         })
     }
 
-    /// Captures a single lossless PNG screenshot of the primary monitor via WGC.
+    /// Captures a single lossless PNG screenshot of the configured capture target via WGC.
     pub fn take_screenshot(&self, settings: &AppSettings) -> Result<String> {
         let out_dir = settings.ensure_output_dir()?;
         let ts = SystemTime::now()
@@ -196,9 +196,10 @@ impl RecordingEngine {
         let out_path = out_dir.join(format!("PulseScreenshot_{ts}.png"));
 
         let path_clone = out_path.clone();
+        let cfg = settings.clone();
         let handle = thread::Builder::new()
             .name("pulse-screenshot".into())
-            .spawn(move || capture_png_screenshot(&path_clone))
+            .spawn(move || capture_png_screenshot(&cfg, &path_clone))
             .map_err(|e| CaptureError::Pipeline(format!("failed to spawn screenshot thread: {e}")))?;
 
         handle
@@ -244,7 +245,7 @@ fn run_recording_inner(
 ) -> Result<(PathBuf, SyncReport)> {
     let init = (|| -> Result<_> {
         let d3d = D3d11Context::create_nvidia()?;
-        let capture = WgcCaptureSession::start_monitor(&d3d, 0)?;
+        let capture = start_capture_for_settings(&d3d, &settings)?;
 
         let enc_cfg = VideoEncoderConfig {
             width: capture.width,
@@ -444,12 +445,31 @@ fn run_recording_inner(
     Ok((output_path, report))
 }
 
-fn capture_png_screenshot(out_path: &PathBuf) -> Result<()> {
+fn start_capture_for_settings(
+    d3d: &D3d11Context,
+    settings: &AppSettings,
+) -> Result<WgcCaptureSession> {
+    match settings.capture_mode.as_str() {
+        "window" => {
+            if let Some(hwnd) = settings.window_hwnd {
+                WgcCaptureSession::start_window(d3d, hwnd)
+            } else {
+                Err(CaptureError::InvalidConfig(
+                    "No window selected for window capture".into(),
+                ))
+            }
+        }
+        "display" => WgcCaptureSession::start_monitor(d3d, settings.monitor_index),
+        _ => WgcCaptureSession::start_monitor(d3d, 0),
+    }
+}
+
+fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<()> {
     // SAFETY: WinRT MTA for WGC screenshot thread.
     let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     let res = (|| -> Result<()> {
         let d3d = D3d11Context::create_nvidia()?;
-        let capture = WgcCaptureSession::start_monitor(&d3d, 0)?;
+        let capture = start_capture_for_settings(&d3d, settings)?;
         let frame = capture
             .frames()
             .recv_timeout(Duration::from_secs(2))

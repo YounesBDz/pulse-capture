@@ -5,6 +5,13 @@ use std::path::PathBuf;
 
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
 
 use crate::error::Result;
 
@@ -38,8 +45,18 @@ pub struct AppSettings {
     pub audio_loopback: bool,
     pub audio_mic: bool,
     pub output_dir: String,
+    #[serde(default = "default_capture_mode")]
+    pub capture_mode: String, // "fullscreen" | "display" | "window"
+    #[serde(default)]
+    pub monitor_index: usize,
+    #[serde(default)]
+    pub window_hwnd: Option<isize>,
+    #[serde(default)]
+    pub window_title: Option<String>,
     pub replay_enabled: bool,
     pub replay_seconds: u32,
+    #[serde(default = "default_replay_dir")]
+    pub replay_output_dir: String,
     pub overlay_enabled: bool,
     pub overlay_position: String,
     pub theme: String,
@@ -47,11 +64,24 @@ pub struct AppSettings {
     pub hotkeys: HotkeySettings,
 }
 
+fn default_capture_mode() -> String {
+    "fullscreen".into()
+}
+
+fn default_replay_dir() -> String {
+    UserDirs::new()
+        .and_then(|u| u.video_dir().map(|p| p.join("Pulse Capture").join("Replays")))
+        .unwrap_or_else(|| PathBuf::from("PulseCapture/Replays"))
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         let default_dir = UserDirs::new()
             .and_then(|u| u.video_dir().map(|p| p.join("Pulse Capture")))
             .unwrap_or_else(|| PathBuf::from("PulseCapture"));
+        let replay_dir = default_dir.join("Replays");
         Self {
             resolution: "Native".into(),
             fps: 60,
@@ -60,8 +90,13 @@ impl Default for AppSettings {
             audio_loopback: true,
             audio_mic: false,
             output_dir: default_dir.to_string_lossy().into_owned(),
+            capture_mode: "fullscreen".into(),
+            monitor_index: 0,
+            window_hwnd: None,
+            window_title: None,
             replay_enabled: false,
             replay_seconds: 120,
+            replay_output_dir: replay_dir.to_string_lossy().into_owned(),
             overlay_enabled: true,
             overlay_position: "top-right".into(),
             theme: "dark".into(),
@@ -104,4 +139,51 @@ impl AppSettings {
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
+
+    pub fn ensure_replay_dir(&self) -> Result<PathBuf> {
+        let target = if self.replay_output_dir.trim().is_empty() {
+            PathBuf::from(&self.output_dir)
+        } else {
+            PathBuf::from(&self.replay_output_dir)
+        };
+        fs::create_dir_all(&target)?;
+        Ok(target)
+    }
+}
+
+/// Opens the native Windows folder picker dialog on an STA thread and returns the chosen path.
+pub fn pick_folder_dialog(title: &str) -> Option<String> {
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    std::thread::spawn(move || {
+        // SAFETY: STA COM initialization required for `FileOpenDialog`.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let should_uninit = hr.is_ok();
+
+        let result = (|| -> Option<String> {
+            let dialog: IFileOpenDialog =
+                unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
+            unsafe {
+                let opts = dialog.GetOptions().ok()?;
+                dialog
+                    .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                    .ok()?;
+                let _ = dialog.SetTitle(windows_core::PCWSTR(title_wide.as_ptr()));
+                dialog.Show(None).ok()?;
+                let item = dialog.GetResult().ok()?;
+                let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0 as *const _));
+                path
+            }
+        })();
+
+        if should_uninit {
+            // SAFETY: Matches `CoInitializeEx` above.
+            unsafe { CoUninitialize() };
+        }
+        result
+    })
+    .join()
+    .ok()
+    .flatten()
 }

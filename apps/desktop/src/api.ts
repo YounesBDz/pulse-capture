@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  CaptureSources,
   ClipItem,
   GpuStatus,
   RecordingFinishInfo,
@@ -13,6 +14,8 @@ export const api = {
     invoke<AppSettings>("save_settings", { settings }),
   getGpuStatus: () => invoke<GpuStatus>("get_gpu_status"),
   getTelemetry: () => invoke<SystemTelemetry>("get_telemetry"),
+  listCaptureSources: () => invoke<CaptureSources>("list_capture_sources"),
+  pickFolder: (title?: string) => invoke<string | null>("pick_folder", { title }),
   startRecording: () => invoke<string>("start_recording"),
   stopRecording: () => invoke<RecordingFinishInfo>("stop_recording"),
   runTestRecording: () => invoke<RecordingFinishInfo>("run_test_recording"),
@@ -24,9 +27,11 @@ export const api = {
     invoke<string>("rename_clip", { oldPath, newStem }),
   deleteClip: (path: string) => invoke<void>("delete_clip", { path }),
   openOutputFolder: () => invoke<void>("open_output_folder"),
+  openReplayFolder: () => invoke<void>("open_replay_folder"),
   openClipExternal: (path: string) =>
     invoke<void>("open_clip_external", { path }),
   toggleOverlayWindow: () => invoke<boolean>("toggle_overlay_window"),
+  closeOverlayWindow: () => invoke<void>("close_overlay_window"),
 };
 
 export function formatDuration(sec: number): string {

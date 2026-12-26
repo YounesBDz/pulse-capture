@@ -5,6 +5,26 @@ export interface HotkeySettings {
   toggleOverlay: string;
 }
 
+export interface MonitorInfo {
+  index: number;
+  hmonitor: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
+export interface WindowInfo {
+  hwnd: number;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export interface CaptureSources {
+  monitors: MonitorInfo[];
+  windows: WindowInfo[];
+}
+
 export interface AppSettings {
   resolution: string;
   fps: number;
@@ -13,8 +33,13 @@ export interface AppSettings {
   audioLoopback: boolean;
   audioMic: boolean;
   outputDir: string;
+  captureMode: "fullscreen" | "display" | "window";
+  monitorIndex: number;
+  windowHwnd?: number | null;
+  windowTitle?: string | null;
   replayEnabled: boolean;
   replaySeconds: number;
+  replayOutputDir: string;
   overlayEnabled: boolean;
   overlayPosition: string;
   theme: "dark" | "light";

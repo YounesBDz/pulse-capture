@@ -104,13 +104,25 @@ export function FirstRunModal({
             <Folder className="w-3.5 h-3.5" />
             Output Folder
           </label>
-          <input
-            id="first-run-folder"
-            type="text"
-            value={folder}
-            onChange={(e) => setFolder(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
-          />
+          <div className="flex gap-2">
+            <input
+              id="first-run-folder"
+              type="text"
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              className="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await api.pickFolder("Choose Recordings Output Folder");
+                if (picked) setFolder(picked);
+              }}
+              className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+            >
+              Browse...
+            </button>
+          </div>
         </div>
 
         {/* Step 3: Test Recording */}

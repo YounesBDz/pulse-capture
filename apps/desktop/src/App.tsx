@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AppWindow,
   Camera,
   CheckCircle2,
   Cpu,
@@ -11,12 +12,14 @@ import {
   Image as ImageIcon,
   Keyboard,
   Layers,
+  Maximize2,
   Mic,
   Monitor,
   Moon,
   Pencil,
   Play,
   Radio,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -32,6 +35,7 @@ import { FirstRunModal } from "./components/FirstRunModal";
 import { PulseLogo } from "./components/Logo";
 import type {
   AppSettings,
+  CaptureSources,
   ClipItem,
   GpuStatus,
   SystemTelemetry,
@@ -47,6 +51,10 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [gpu, setGpu] = useState<GpuStatus | null>(null);
   const [telemetry, setTelemetry] = useState<SystemTelemetry | null>(null);
+  const [sources, setSources] = useState<CaptureSources>({
+    monitors: [],
+    windows: [],
+  });
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [loadingClips, setLoadingClips] = useState(false);
   const [busyRecord, setBusyRecord] = useState(false);
@@ -84,18 +92,29 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const refreshSources = useCallback(async () => {
+    try {
+      const next = await api.listCaptureSources();
+      setSources(next);
+    } catch (e) {
+      pushToast("error", "Could not list displays/windows", String(e));
+    }
+  }, [pushToast]);
+
   // Initial load
   useEffect(() => {
     (async () => {
       try {
-        const [s, g, t] = await Promise.all([
+        const [s, g, t, src] = await Promise.all([
           api.getSettings(),
           api.getGpuStatus(),
           api.getTelemetry(),
+          api.listCaptureSources(),
         ]);
         setSettings(s);
         setGpu(g);
         setTelemetry(t);
+        setSources(src);
         document.documentElement.setAttribute("data-theme", s.theme || "dark");
         await refreshClips();
       } catch (e) {
@@ -455,6 +474,206 @@ export default function App() {
                   </div>
                 </div>
               </section>
+
+              {/* Capture Source Selector + Instant Replay Quick Bar */}
+              {settings && (
+                <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Capture Target Card */}
+                  <div className="pulse-card p-5 flex flex-col gap-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-sm font-semibold">
+                        Capture Source
+                      </span>
+                      <button
+                        onClick={refreshSources}
+                        className="text-xs text-[var(--muted)] hover:text-[var(--text)] flex items-center gap-1.5 cursor-pointer"
+                        title="Refresh open windows and displays"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Refresh
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          {
+                            id: "fullscreen" as const,
+                            label: "Full Screen",
+                            icon: Maximize2,
+                          },
+                          {
+                            id: "display" as const,
+                            label: "Display",
+                            icon: Monitor,
+                          },
+                          {
+                            id: "window" as const,
+                            label: "Window",
+                            icon: AppWindow,
+                          },
+                        ] as const
+                      ).map((m) => {
+                        const Icon = m.icon;
+                        const active = settings.captureMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            onClick={() => {
+                              if (m.id === "window") {
+                                refreshSources();
+                                const firstWin = sources.windows[0];
+                                updateSettings({
+                                  captureMode: "window",
+                                  windowHwnd:
+                                    settings.windowHwnd ?? firstWin?.hwnd ?? null,
+                                  windowTitle:
+                                    settings.windowTitle ?? firstWin?.title ?? null,
+                                });
+                              } else {
+                                updateSettings({ captureMode: m.id });
+                              }
+                            }}
+                            className={`px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border cursor-pointer transition ${
+                              active
+                                ? "bg-[var(--raised)] border-[var(--primary)] text-[var(--text)]"
+                                : "bg-[var(--surface)] border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)]"
+                            }`}
+                          >
+                            <Icon
+                              className={`w-3.5 h-3.5 ${
+                                active ? "text-[var(--accent)]" : ""
+                              }`}
+                            />
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {settings.captureMode === "display" && (
+                      <select
+                        value={settings.monitorIndex}
+                        onChange={(e) =>
+                          updateSettings({
+                            monitorIndex: Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
+                      >
+                        {sources.monitors.map((mon) => (
+                          <option key={mon.index} value={mon.index}>
+                            Display {mon.index + 1}
+                            {mon.isPrimary ? " (Primary)" : ""} — {mon.width}×
+                            {mon.height}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {settings.captureMode === "window" && (
+                      <select
+                        value={settings.windowHwnd ?? ""}
+                        onChange={(e) => {
+                          const hwnd = Number(e.target.value);
+                          const win = sources.windows.find(
+                            (w) => w.hwnd === hwnd
+                          );
+                          updateSettings({
+                            windowHwnd: hwnd || null,
+                            windowTitle: win?.title ?? null,
+                          });
+                        }}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
+                      >
+                        <option value="">Select an open window...</option>
+                        {sources.windows.map((w) => (
+                          <option key={w.hwnd} value={w.hwnd}>
+                            {w.title} ({w.width}×{w.height})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {settings.captureMode === "fullscreen" && (
+                      <div className="text-xs text-[var(--muted)] px-1">
+                        Capturing primary display at native resolution via
+                        Windows.Graphics.Capture.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Instant Replay Folder & Buffer Card */}
+                  <div className="pulse-card p-5 flex flex-col gap-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-sm font-semibold">
+                        Instant Replay Output
+                      </span>
+                      <button
+                        onClick={() => api.openReplayFolder()}
+                        className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        Open Replay Folder
+                      </button>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={settings.replayOutputDir}
+                        onChange={(e) =>
+                          updateSettings({ replayOutputDir: e.target.value })
+                        }
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-xs text-[var(--text)]"
+                        placeholder="Instant Replay output folder..."
+                      />
+                      <button
+                        onClick={async () => {
+                          const picked = await api.pickFolder(
+                            "Select Instant Replay Output Folder"
+                          );
+                          if (picked) {
+                            updateSettings({ replayOutputDir: picked });
+                            pushToast("success", "Replay folder updated", picked);
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+                      >
+                        Browse...
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 text-xs">
+                      <span className="text-[var(--muted)] shrink-0">
+                        Buffer:{" "}
+                        <strong className="text-[var(--text)]">
+                          {settings.replaySeconds >= 60
+                            ? `${Math.floor(settings.replaySeconds / 60)}m ${
+                                settings.replaySeconds % 60
+                                  ? `${settings.replaySeconds % 60}s`
+                                  : ""
+                              }`
+                            : `${settings.replaySeconds}s`}
+                        </strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={30}
+                        max={1200}
+                        step={30}
+                        value={settings.replaySeconds}
+                        onChange={(e) =>
+                          updateSettings({
+                            replaySeconds: Number(e.target.value),
+                          })
+                        }
+                        className="flex-1 accent-[#22D3EE]"
+                      />
+                    </div>
+                  </div>
+                </section>
+              )}
 
               {/* Live Telemetry Grid */}
               <section
@@ -923,18 +1142,82 @@ export default function App() {
                 )}
 
                 {settingsTab === "storage" && (
-                  <div className="flex flex-col gap-4">
-                    <label className="flex flex-col gap-1.5 text-xs font-semibold text-[var(--muted)]">
-                      Output Directory
-                      <input
-                        type="text"
-                        value={settings.outputDir}
-                        onChange={(e) =>
-                          updateSettings({ outputDir: e.target.value })
-                        }
-                        className="px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
-                      />
-                    </label>
+                  <div className="flex flex-col gap-5">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-[var(--muted)]">
+                        Recordings & Screenshots Output Folder
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={settings.outputDir}
+                          onChange={(e) =>
+                            updateSettings({ outputDir: e.target.value })
+                          }
+                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
+                        />
+                        <button
+                          onClick={async () => {
+                            const picked = await api.pickFolder(
+                              "Select Recordings Output Folder"
+                            );
+                            if (picked) {
+                              updateSettings({ outputDir: picked });
+                              refreshClips();
+                              pushToast("success", "Output folder updated", picked);
+                            }
+                          }}
+                          className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+                        >
+                          Browse...
+                        </button>
+                        <button
+                          onClick={() => api.openOutputFolder()}
+                          className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+                          title="Open in Explorer"
+                        >
+                          <FolderOpen className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-[var(--muted)]">
+                        Instant Replay Output Folder
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={settings.replayOutputDir}
+                          onChange={(e) =>
+                            updateSettings({ replayOutputDir: e.target.value })
+                          }
+                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--raised)] border border-[var(--border)] text-sm text-[var(--text)]"
+                        />
+                        <button
+                          onClick={async () => {
+                            const picked = await api.pickFolder(
+                              "Select Instant Replay Output Folder"
+                            );
+                            if (picked) {
+                              updateSettings({ replayOutputDir: picked });
+                              pushToast("success", "Replay folder updated", picked);
+                            }
+                          }}
+                          className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+                        >
+                          Browse...
+                        </button>
+                        <button
+                          onClick={() => api.openReplayFolder()}
+                          className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-[var(--raised)] hover:bg-[var(--border)] border border-[var(--border)] cursor-pointer shrink-0"
+                          title="Open in Explorer"
+                        >
+                          <FolderOpen className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
                     <label className="flex flex-col gap-1.5 text-xs font-semibold text-[var(--muted)]">
                       Instant Replay Buffer Duration ({settings.replaySeconds}s)
                       <input
