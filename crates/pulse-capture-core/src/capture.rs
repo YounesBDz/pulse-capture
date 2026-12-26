@@ -222,7 +222,7 @@ impl WgcCaptureSession {
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            3,
+            4,
             size,
         )?;
 

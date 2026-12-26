@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_STAGING, ID3D11Resource, ID3D11Texture2D,
 };
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows_core::Interface;
 
@@ -363,21 +364,43 @@ fn run_recording_inner(
     let clock = MasterClock::start_now();
     let wall_start = Instant::now();
     let fps = settings.fps.max(15);
-    let min_frame_interval_hns = 10_000_000i64 / (fps as i64);
+    let frame_interval_hns = 10_000_000i64 / (fps as i64);
+
+    // Raise Windows timer resolution to 1 ms so high-FPS (60/120 FPS) pacing never stalls on
+    // the default 15.6 ms OS scheduler tick.
+    struct TimerPeriodGuard;
+    impl Drop for TimerPeriodGuard {
+        fn drop(&mut self) {
+            // SAFETY: Matches `timeBeginPeriod(1)` below.
+            unsafe {
+                let _ = timeEndPeriod(1);
+            }
+        }
+    }
+    // SAFETY: Standard WinMM 1 ms timer resolution request for multimedia pacing.
+    unsafe {
+        let _ = timeBeginPeriod(1);
+    }
+    let _timer_guard = TimerPeriodGuard;
 
     for pkt in video_encoder.encode_texture(&first_frame.texture, 0, true)? {
         sync_mon.record_video(pkt.pts_90k);
         muxer.write_video(pkt)?;
     }
-    let mut last_video_hns: i64 = 0;
     let mut last_texture = first_frame.texture;
+    let mut next_frame_hns: i64 = frame_interval_hns;
 
     let mut fps_window_start = Instant::now();
     let mut fps_window_frames = 1u64;
     let mut paused_total_hns: i64 = 0;
     let mut pause_started_hns: Option<i64> = None;
 
-    info!(output = %output_path.display(), "Engine recording loop started");
+    info!(
+        output = %output_path.display(),
+        target_fps = fps,
+        backend = video_encoder.backend_label(),
+        "Engine recording loop started"
+    );
 
     while !stop.load(Ordering::Relaxed) {
         if pause.load(Ordering::Relaxed) {
@@ -393,12 +416,18 @@ fn run_recording_inner(
                 while m.chunks().try_recv().is_ok() {}
             }
             counters.fps_tenths.store(0, Ordering::Relaxed);
-            thread::sleep(Duration::from_millis(16));
+            thread::sleep(Duration::from_millis(10));
             continue;
         } else if let Some(p_start) = pause_started_hns.take() {
             paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
         }
 
+        // 1. Always keep the freshest GPU texture from WGC without blocking.
+        while let Ok(frame) = capture.frames().try_recv() {
+            last_texture = frame.texture;
+        }
+
+        // 2. Drain WASAPI loopback & mic chunks into the drift-locked mixer.
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
                 mixer.push_loopback(chunk);
@@ -410,37 +439,36 @@ fn run_recording_inner(
             }
         }
 
-        match capture.frames().recv_timeout(Duration::from_millis(6)) {
-            Ok(frame) => {
-                let rel_hns =
-                    (clock.relative_hns(frame.system_relative_time_hns) - paused_total_hns).max(0);
-                if rel_hns - last_video_hns >= (min_frame_interval_hns * 85) / 100 {
-                    let pts_90k = MasterClock::hns_to_90k(rel_hns);
-                    for pkt in video_encoder.encode_texture(&frame.texture, pts_90k, false)? {
-                        sync_mon.record_video(pkt.pts_90k);
-                        muxer.write_video(pkt)?;
-                        fps_window_frames += 1;
-                    }
-                    last_video_hns = rel_hns;
+        // 3. QPC-paced encode at exact target FPS (60 / 120 FPS).
+        let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
+        if now_hns >= next_frame_hns {
+            let pts_90k = MasterClock::hns_to_90k(now_hns);
+            for pkt in video_encoder.encode_texture(&last_texture, pts_90k, false)? {
+                sync_mon.record_video(pkt.pts_90k);
+                muxer.write_video(pkt)?;
+                fps_window_frames += 1;
+            }
+            // Advance target schedule; if encoder fell behind by >2 frames, resync to now.
+            next_frame_hns += frame_interval_hns;
+            if now_hns - next_frame_hns > frame_interval_hns * 2 {
+                next_frame_hns = now_hns + frame_interval_hns;
+            }
+        } else {
+            let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
+            if wait_us > 1500 {
+                // Sleep in 1 ms granularity (with `timeBeginPeriod(1)`), waking early on new WGC frame.
+                if let Ok(frame) = capture
+                    .frames()
+                    .recv_timeout(Duration::from_micros((wait_us - 1000).min(4000)))
+                {
                     last_texture = frame.texture;
                 }
+            } else {
+                std::hint::spin_loop();
             }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
-                let keepalive_hns = (min_frame_interval_hns * 2).max(333_333);
-                if now_hns - last_video_hns >= keepalive_hns {
-                    let pts_90k = MasterClock::hns_to_90k(now_hns);
-                    for pkt in video_encoder.encode_texture(&last_texture, pts_90k, false)? {
-                        sync_mon.record_video(pkt.pts_90k);
-                        muxer.write_video(pkt)?;
-                        fps_window_frames += 1;
-                    }
-                    last_video_hns = now_hns;
-                }
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
 
+        // 4. Emit all due 1024-sample AAC frames anchored to QPC.
         if let Some(ref mut aac) = aac_encoder {
             let elapsed_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
             for (pts_48k, pcm_f32) in mixer.drain_due_frames(elapsed_hns) {

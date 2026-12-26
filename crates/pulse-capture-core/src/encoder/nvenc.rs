@@ -18,7 +18,7 @@ use crate::d3d11::D3d11Context;
 use crate::encoder::{EncodedVideoPacket, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 
-const RING_SIZE: usize = 4;
+const RING_SIZE: usize = 6;
 
 /// Zero-copy NVENC H.264 encoder backed by a D3D11 texture ring.
 pub struct NvencD3d11Encoder {
@@ -47,8 +47,13 @@ impl NvencD3d11Encoder {
         let mut enc_cfg = Config::h264(width, height);
         enc_cfg.pixel_format = PixelFormat::Bgra8;
         enc_cfg.color = Some(ColorDescription::BGRA_DESKTOP);
-        enc_cfg.preset = Preset::P4;
-        enc_cfg.tuning = Tuning::LowLatency;
+        // Use P1 (fastest) for high-refresh 90-120+ FPS capture, P3 for 60 FPS.
+        enc_cfg.preset = if cfg.fps >= 90 {
+            Preset::P1
+        } else {
+            Preset::P3
+        };
+        enc_cfg.tuning = Tuning::UltraLowLatency;
         enc_cfg.profile = Profile::H264High;
         enc_cfg.frame_rate = (cfg.fps.max(1), 1);
         enc_cfg.gop_length = Some((cfg.fps.max(1) * cfg.gop_seconds.max(1)).max(1));
