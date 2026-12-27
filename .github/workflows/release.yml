@@ -82,65 +82,64 @@ jobs:
           path: dist/*
 
   build-macos:
-    name: Build macOS ${{ matrix.arch }} Installer (.dmg)
+    name: Build macOS Installers (Apple Silicon & Intel .dmg)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Rust stable
+      - name: Setup Rust stable (Apple Silicon + Intel targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ matrix.arch }}
+          key: macos-universal
 
       - name: Run portable unit tests (native Apple Silicon)
-        if: matrix.arch == 'aarch64'
         run: |
           cargo test --lib --workspace
           cargo test --test audit_e2e -- settings_roundtrip gallery_list resolution_scaler engine_error_states
 
-      - name: Build Pulse Capture (macOS ${{ matrix.arch }})
-        run: cargo build --release --target ${{ matrix.target }} -p pulse-capture-native
+      - name: Build Pulse Capture (macOS Apple Silicon + Intel)
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p pulse-capture-native
+          cargo build --release --target x86_64-apple-darwin -p pulse-capture-native
 
       - name: Smoke test CLI flags
-        if: matrix.arch == 'aarch64'
         run: |
-          ./target/${{ matrix.target }}/release/pulse-capture-native --version
-          ./target/${{ matrix.target }}/release/pulse-capture-native --help
+          ./target/aarch64-apple-darwin/release/pulse-capture-native --version
+          ./target/aarch64-apple-darwin/release/pulse-capture-native --help
 
-      - name: Build macOS .app bundle and .dmg installer
+      - name: Build macOS .app bundles and .dmg installers (aarch64 & x86_64)
         run: |
           TAG="${GITHUB_REF_NAME:-v0.3.0}"
           VER="${TAG#v}"
-          mkdir -p dist dmg-root
-          APP="dmg-root/Pulse Capture.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/pulse-capture-native" "$APP/Contents/MacOS/pulse-capture"
-          chmod +x "$APP/Contents/MacOS/pulse-capture"
-          cp assets/brand/icon.png "$APP/Contents/Resources/icon.png"
+          mkdir -p dist
 
-          # Generate macOS .icns icon from icon.png
           mkdir -p pulse.iconset
           for sz in 16 32 64 128 256 512; do
             sips -z $sz $sz assets/brand/icon.png --out "pulse.iconset/icon_${sz}x${sz}.png" >/dev/null
           done
-          iconutil -c icns pulse.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
+          iconutil -c icns pulse.iconset -o AppIcon.icns || true
           rm -rf pulse.iconset
 
-          cat > "$APP/Contents/Info.plist" <<EOF
+          for ARCH in aarch64 x86_64; do
+            TARGET="${ARCH}-apple-darwin"
+            rm -rf dmg-root
+            mkdir -p dmg-root
+            APP="dmg-root/Pulse Capture.app"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+            cp "target/${TARGET}/release/pulse-capture-native" "$APP/Contents/MacOS/pulse-capture"
+            chmod +x "$APP/Contents/MacOS/pulse-capture"
+            cp assets/brand/icon.png "$APP/Contents/Resources/icon.png"
+            if [ -f AppIcon.icns ]; then
+              cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+            fi
+
+            cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -158,16 +157,18 @@ jobs:
           </plist>
           EOF
 
-          ln -s /Applications dmg-root/Applications
-          hdiutil create -volname "Pulse Capture ${VER}" -srcfolder dmg-root -ov -format UDZO \
-            "dist/PulseCapture-${VER}-macOS-${{ matrix.arch }}.dmg"
-          rm -rf dmg-root
+            ln -s /Applications dmg-root/Applications
+            hdiutil create -volname "Pulse Capture ${VER}" -srcfolder dmg-root -ov -format UDZO \
+              "dist/PulseCapture-${VER}-macOS-${ARCH}.dmg"
+            rm -rf dmg-root
+          done
+          rm -f AppIcon.icns
           ls -lh dist/
 
-      - name: Upload macOS ${{ matrix.arch }} installer
+      - name: Upload macOS installers
         uses: actions/upload-artifact@v4
         with:
-          name: dist-macos-${{ matrix.arch }}
+          name: dist-macos
           path: dist/*
 
   build-linux:
