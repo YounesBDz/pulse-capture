@@ -2924,6 +2924,104 @@ fn load_window_icon() -> Option<egui::IconData> {
     })
 }
 
+fn crash_log_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let dir = PathBuf::from(local).join("PulseCapture");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.join("crash.log");
+        }
+    }
+    let dir = std::env::temp_dir().join("PulseCapture");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("crash.log")
+}
+
+fn write_crash_log(title: &str, details: &str) -> PathBuf {
+    let path = crash_log_path();
+    let entry = format!(
+        "=== Pulse Capture {} — {title} ===\n{details}\n\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let _ = std::fs::write(&path, entry);
+    path
+}
+
+#[cfg(windows)]
+fn show_fatal_error_dialog(title: &str, message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let msg_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR::from_raw(msg_w.as_ptr()),
+            PCWSTR::from_raw(title_w.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_fatal_error_dialog(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".into());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "Unexpected panic".into()
+        };
+        let bt = std::backtrace::Backtrace::force_capture();
+        let details = format!("Panic at {loc}: {payload}\n\nBacktrace:\n{bt}");
+        let log_path = write_crash_log("Startup / Runtime Panic", &details);
+        let msg = format!(
+            "Pulse Capture encountered an unexpected error and had to close.\n\n\
+             Error: {payload}\nLocation: {loc}\n\n\
+             A crash report was saved to:\n{}",
+            log_path.display()
+        );
+        show_fatal_error_dialog("Pulse Capture — Error", &msg);
+        prev(info);
+    }));
+}
+
+fn build_viewport() -> egui::ViewportBuilder {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Pulse Capture")
+        .with_inner_size([1200.0, 780.0])
+        .with_min_inner_size([920.0, 600.0]);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    viewport
+}
+
+fn launch_with_renderer(renderer: eframe::Renderer) -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: build_viewport(),
+        renderer,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Pulse Capture",
+        options,
+        Box::new(|cc| Ok(Box::new(PulseNativeApp::new(cc)))),
+    )
+}
+
 fn main() -> eframe::Result<()> {
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -2943,30 +3041,51 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    tracing_subscriber::fmt()
+    install_panic_hook();
+
+    let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info".into()),
         )
-        .init();
+        .try_init();
 
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Pulse Capture")
-        .with_inner_size([1200.0, 780.0])
-        .with_min_inner_size([920.0, 600.0]);
+    // On Windows prefer native WGPU (DirectX 12 / Vulkan / WARP software fallback) so PCs
+    // without an OpenGL 3.2+ ICD still launch reliably; fall back to Glow if needed.
+    #[cfg(windows)]
+    let (primary, fallback) = (eframe::Renderer::Wgpu, eframe::Renderer::Glow);
+    #[cfg(not(windows))]
+    let (primary, fallback) = (eframe::Renderer::Glow, eframe::Renderer::Wgpu);
 
-    if let Some(icon) = load_window_icon() {
-        viewport = viewport.with_icon(icon);
+    match launch_with_renderer(primary) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            tracing::warn!(
+                ?primary,
+                ?fallback,
+                error = %first_err,
+                "Primary graphics renderer failed; retrying with fallback renderer"
+            );
+            match launch_with_renderer(fallback) {
+                Ok(()) => Ok(()),
+                Err(second_err) => {
+                    let details = format!(
+                        "Primary renderer ({primary:?}) failed:\n{first_err}\n\n\
+                         Fallback renderer ({fallback:?}) failed:\n{second_err}"
+                    );
+                    let log_path = write_crash_log("Graphics Initialization Failed", &details);
+                    let msg = format!(
+                        "Pulse Capture could not initialize a graphics window.\n\n\
+                         Primary ({primary:?}): {first_err}\n\
+                         Fallback ({fallback:?}): {second_err}\n\n\
+                         Please update your GPU driver (or install Windows Media Feature Pack on Windows N).\n\n\
+                         Details saved to:\n{}",
+                        log_path.display()
+                    );
+                    show_fatal_error_dialog("Pulse Capture — Startup Error", &msg);
+                    Err(second_err)
+                }
+            }
+        }
     }
-
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        "Pulse Capture",
-        options,
-        Box::new(|cc| Ok(Box::new(PulseNativeApp::new(cc)))),
-    )
 }

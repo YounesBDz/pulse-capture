@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.1-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.1-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.1-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -98,16 +98,16 @@ flowchart LR
 
 ## Download
 
-Every installer is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt).
+Every installer is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer Download | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.3.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe) | NSIS Installer — NVENC Zero-Copy / AMF / QSV / SW, zero `ffmpeg` |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-arm64-Setup.exe) | NSIS Installer — Native ARM64 Media Foundation HW / SW + WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-x86_64.deb) | Debian/Ubuntu installer (`sudo apt install ./PulseCapture-0.3.0-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-aarch64.deb) | Native ARM64 `.deb` installer with desktop launcher & icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.3.1-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-x64-Setup.exe) | NSIS Installer — DirectX 12 (`wgpu`) + OpenGL fallback, static VC++ runtime, NVENC / AMF / QSV / SW |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.1-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-arm64-Setup.exe) | NSIS Installer — Native ARM64 DirectX 12 UI + Media Foundation HW / SW + WASAPI |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.1-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Linux-x86_64.deb) | Debian/Ubuntu installer (`sudo apt install ./PulseCapture-0.3.1-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.1-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Linux-aarch64.deb) | Native ARM64 `.deb` installer with desktop launcher & icon |
 
-- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
