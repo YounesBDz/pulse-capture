@@ -4,24 +4,24 @@
 
 <br />
 
-**A universal, hardware-accelerated game & screen recorder for Windows, macOS, and Linux — 100% Pure Rust.**
-*Dark Graphite Studio GPU UI (Zero WebView / Zero Electron) • Zero-Copy NVENC D3D11 + GPU Scaler • AMD AMF & Intel QSV • Apple VideoToolbox • Linux x64/ARM64 • GOP Instant Replay • Lossless MP4 Trimmer • Zero DLL Injection*
+**A universal, hardware-accelerated game & screen recorder for Windows and Linux — 100% Pure Rust.**
+*Dark Graphite Studio GPU UI (Zero WebView / Zero Electron) • Zero-Copy NVENC D3D11 + GPU Scaler • AMD AMF & Intel QSV • Built-in Software H.264 Fallback • Linux x64/ARM64 • GOP Instant Replay • Lossless MP4 Trimmer • Zero DLL Injection*
 
 <br />
 
 [![Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20Native-101216?style=for-the-badge&logo=rust&logoColor=EF4444)](https://www.rust-lang.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download-all-6-platforms)
-[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download-all-6-platforms)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download)
+[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download)
 [![Zero WebView](https://img.shields.io/badge/GUI-Zero%20WebView%20%2F%20Electron-101216?style=for-the-badge&logoColor=22D3EE)](#speed-ram--overhead-comparison)
 [![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=171A21&color=22C55E)](https://github.com/YounesBDz/pulse-capture/releases)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-101216?style=for-the-badge&labelColor=171A21&color=EF4444)](#license)
 
 <br /><br />
 
-[![Windows Installer](https://img.shields.io/badge/⬇%20Windows%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
-[![macOS Installer](https://img.shields.io/badge/⬇%20macOS%20Installer%20(.dmg)-v0.3.0-22C55E?style=for-the-badge&labelColor=171A21)](#download-all-6-platforms)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download-all-6-platforms)
-[![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
 
@@ -85,9 +85,9 @@
 
 ```mermaid
 flowchart LR
-    CAP["Native OS Capture<br/>Windows WGC / macOS AVFoundation / Linux X11"] -->|"GPU Surface / Frames"| SCALE["Hardware Scaler<br/>D3D11 VideoProcessor / VideoToolbox / x264"]
-    SCALE -->|"NVENC Zero-Copy / AMF / QSV / VT / SW"| ENC["Universal H.264 Encoder"]
-    AUD["Audio Capture<br/>WASAPI Loopback+Mic / CoreAudio / PulseAudio"] --> MIX["Drift-Locked Audio Mixer"]
+    CAP["Native OS Capture<br/>Windows WGC / Linux X11"] -->|"GPU Surface / Frames"| SCALE["Hardware Scaler<br/>D3D11 VideoProcessor / x264"]
+    SCALE -->|"NVENC Zero-Copy / AMF / QSV / SW"| ENC["Universal H.264 Encoder"]
+    AUD["Audio Capture<br/>WASAPI Loopback+Mic / PulseAudio"] --> MIX["Drift-Locked Audio Mixer"]
     MIX --> AAC["48 kHz Stereo AAC-LC"]
     ENC -->|"90 kHz PTS"| OUT["MP4 Muxer / GOP Replay Ring / Lossless Trimmer"]
     AAC -->|"48 kHz PTS"| OUT
@@ -96,7 +96,7 @@ flowchart LR
 
 ---
 
-## Download (All 6 Platforms)
+## Download
 
 Every installer is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt).
 
@@ -104,8 +104,6 @@ Every installer is built automatically on GitHub Actions with [`actions/attest-b
 |---|---|---|---|
 | **Windows 10/11** | x86_64 | [PulseCapture-0.3.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe) | NSIS Installer — NVENC Zero-Copy / AMF / QSV / SW, zero `ffmpeg` |
 | **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-arm64-Setup.exe) | NSIS Installer — Native ARM64 Media Foundation HW / SW + WASAPI |
-| **macOS** | Apple Silicon (ARM64) | [PulseCapture-0.3.0-macOS-aarch64.dmg](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-aarch64.dmg) | Drag `Pulse Capture.app` to Applications (VideoToolbox H.264) |
-| **macOS** | Intel (x86_64) | [PulseCapture-0.3.0-macOS-x86_64.dmg](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-x86_64.dmg) | Drag `Pulse Capture.app` to Applications (VideoToolbox H.264) |
 | **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-x86_64.deb) | Debian/Ubuntu installer (`sudo apt install ./PulseCapture-0.3.0-Linux-x86_64.deb`) |
 | **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-aarch64.deb) | Native ARM64 `.deb` installer with desktop launcher & icon |
 
