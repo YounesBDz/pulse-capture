@@ -10,18 +10,18 @@
 <br />
 
 [![Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20Native-101216?style=for-the-badge&logo=rust&logoColor=EF4444)](https://www.rust-lang.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download)
-[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download-all-6-platforms)
+[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download-all-6-platforms)
 [![Zero WebView](https://img.shields.io/badge/GUI-Zero%20WebView%20%2F%20Electron-101216?style=for-the-badge&logoColor=22D3EE)](#speed-ram--overhead-comparison)
 [![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=171A21&color=22C55E)](https://github.com/YounesBDz/pulse-capture/releases)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-101216?style=for-the-badge&labelColor=171A21&color=EF4444)](#license)
 
 <br /><br />
 
-[![Windows Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
-[![Windows Portable](https://img.shields.io/badge/⬇%20Windows%20x64%20%2F%20ARM64%20(.zip)-v0.3.0-22D3EE?style=for-the-badge&labelColor=171A21)](#download)
-[![macOS Download](https://img.shields.io/badge/⬇%20macOS%20Apple%20Silicon%20%2F%20Intel-v0.3.0-22C55E?style=for-the-badge&labelColor=171A21)](#download)
-[![Linux Download](https://img.shields.io/badge/⬇%20Linux%20x64%20%2F%20ARM64-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows Installer](https://img.shields.io/badge/⬇%20Windows%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
+[![macOS Installer](https://img.shields.io/badge/⬇%20macOS%20Installer%20(.dmg)-v0.3.0-22C55E?style=for-the-badge&labelColor=171A21)](#download-all-6-platforms)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download-all-6-platforms)
+[![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
 
@@ -98,17 +98,16 @@ flowchart LR
 
 ## Download (All 6 Platforms)
 
-Every release is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt).
+Every installer is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt).
 
-| Platform | Architecture | Download | Notes |
+| Platform | Architecture | Installer Download | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 (Installer) | [PulseCapture-0.3.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe) | Recommended — Start Menu + Desktop shortcut, zero external dependencies |
-| **Windows 10/11** | x86_64 (Portable) | [PulseCapture-0.3.0-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x86_64.zip) | Standalone `.exe`, zero `ffmpeg`, NVENC / AMF / QSV / SW auto |
-| **Windows 11 on ARM** | ARM64 (Portable) | [PulseCapture-0.3.0-Windows-aarch64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-aarch64.zip) | Native ARM64 Media Foundation HW / SW + WASAPI |
-| **macOS** | Apple Silicon (ARM64) | [PulseCapture-0.3.0-macOS-aarch64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-aarch64.tar.gz) | VideoToolbox H.264 + `screencapture` (requires `brew install ffmpeg` for recording) |
-| **macOS** | Intel (x86_64) | [PulseCapture-0.3.0-macOS-x86_64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-x86_64.tar.gz) | VideoToolbox H.264 + `screencapture` (requires `brew install ffmpeg` for recording) |
-| **Linux** | x86_64 | [PulseCapture-0.3.0-Linux-x86_64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-x86_64.tar.gz) | X11/PulseAudio/PipeWire + `grim`/`scrot`/`ffmpeg` |
-| **Linux on ARM** | ARM64 | [PulseCapture-0.3.0-Linux-aarch64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-aarch64.tar.gz) | Native aarch64 binary for Raspberry Pi / ARM64 desktops |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.3.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe) | NSIS Installer — NVENC Zero-Copy / AMF / QSV / SW, zero `ffmpeg` |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-arm64-Setup.exe) | NSIS Installer — Native ARM64 Media Foundation HW / SW + WASAPI |
+| **macOS** | Apple Silicon (ARM64) | [PulseCapture-0.3.0-macOS-aarch64.dmg](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-aarch64.dmg) | Drag `Pulse Capture.app` to Applications (VideoToolbox H.264) |
+| **macOS** | Intel (x86_64) | [PulseCapture-0.3.0-macOS-x86_64.dmg](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-x86_64.dmg) | Drag `Pulse Capture.app` to Applications (VideoToolbox H.264) |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-x86_64.deb) | Debian/Ubuntu installer (`sudo apt install ./PulseCapture-0.3.0-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-aarch64.deb) | Native ARM64 `.deb` installer with desktop launcher & icon |
 
 - **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 

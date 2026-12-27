@@ -1,4 +1,4 @@
-name: Release Multi-Platform (Windows, macOS, Linux)
+name: Release Multi-Platform Installers (Windows, macOS, Linux)
 
 on:
   push:
@@ -12,9 +12,17 @@ permissions:
   attestations: write
 
 jobs:
-  build-windows-x64:
-    name: Build Windows x86_64 (Installer, Portable Zip & EXE)
-    runs-on: windows-latest
+  build-windows:
+    name: Build Windows ${{ matrix.arch }} Installer (.exe)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,13 +32,15 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
 
       - name: Run portable unit tests
         run: |
           cargo test --lib --workspace
           cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
 
-      - name: Build Pulse Capture (Windows x86_64)
+      - name: Build Pulse Capture (Windows ${{ matrix.arch }})
         run: cargo build --release -p pulse-capture-native
 
       - name: Smoke test CLI flags
@@ -39,12 +49,16 @@ jobs:
           .\target\release\pulse-capture-native.exe --version
           .\target\release\pulse-capture-native.exe --help
 
-      - name: Package Windows x64 NSIS Installer, standalone EXE & portable ZIP
+      - name: Build Windows NSIS Installer (.exe)
         shell: pwsh
         run: |
           $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) {
-            choco install nsis -y --no-progress
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install nsis -y --no-progress
+            } else {
+              winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+            }
           }
           if (-not (Test-Path $makensis)) {
             $cmd = Get-Command makensis -ErrorAction SilentlyContinue
@@ -56,82 +70,20 @@ jobs:
           $out = Join-Path $PWD "dist"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-          $installerOut = Join-Path $out "PulseCapture-$ver-Windows-x64-Setup.exe"
+          $installerOut = Join-Path $out "PulseCapture-$ver-Windows-${{ matrix.arch }}-Setup.exe"
           & $makensis /DVERSION="$ver" /DOUTFILE="$installerOut" installer\pulse-capture.nsi
           if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
-
-          $exeOut = Join-Path $out "PulseCapture-$ver-Windows-x64.exe"
-          Copy-Item "target\release\pulse-capture-native.exe" $exeOut -Force
-
-          $stage = Join-Path $out "portable-stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target\release\pulse-capture-native.exe" (Join-Path $stage "PulseCapture.exe") -Force
-          Copy-Item "LICENSE-MIT" $stage -Force
-          Copy-Item "LICENSE-APACHE" $stage -Force
-
-          $zipOut = Join-Path $out "PulseCapture-$ver-Windows-x86_64.zip"
-          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
-          Remove-Item $stage -Recurse -Force
           Get-ChildItem $out
 
-      - name: Upload Windows x64 artifacts
+      - name: Upload Windows ${{ matrix.arch }} installer
         uses: actions/upload-artifact@v4
         with:
-          name: dist-windows-x64
-          path: dist/*
-
-  build-windows-arm64:
-    name: Build Windows ARM64 (Portable Zip)
-    runs-on: windows-11-arm
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Run portable unit tests
-        run: |
-          cargo test --lib --workspace
-          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
-
-      - name: Build Pulse Capture (Windows ARM64)
-        run: cargo build --release -p pulse-capture-native
-
-      - name: Smoke test CLI flags
-        shell: pwsh
-        run: |
-          .\target\release\pulse-capture-native.exe --version
-          .\target\release\pulse-capture-native.exe --help
-
-      - name: Package Windows ARM64 portable ZIP
-        shell: pwsh
-        run: |
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.3.0" }
-          $ver = $tag.TrimStart('v')
-          $out = Join-Path $PWD "dist"
-          $stage = Join-Path $out "stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target\release\pulse-capture-native.exe" (Join-Path $stage "PulseCapture.exe") -Force
-          Copy-Item "LICENSE-MIT" $stage -Force
-          Copy-Item "LICENSE-APACHE" $stage -Force
-          $zipOut = Join-Path $out "PulseCapture-$ver-Windows-aarch64.zip"
-          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
-          Remove-Item $stage -Recurse -Force
-          Get-ChildItem $out
-
-      - name: Upload Windows ARM64 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist-windows-arm64
+          name: dist-windows-${{ matrix.arch }}
           path: dist/*
 
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-14
+    name: Build macOS ${{ matrix.arch }} Installer (.dmg)
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -169,34 +121,67 @@ jobs:
           ./target/${{ matrix.target }}/release/pulse-capture-native --version
           ./target/${{ matrix.target }}/release/pulse-capture-native --help
 
-      - name: Package macOS tar.gz
+      - name: Build macOS .app bundle and .dmg installer
         run: |
           TAG="${GITHUB_REF_NAME:-v0.3.0}"
           VER="${TAG#v}"
-          mkdir -p dist/stage
-          cp "target/${{ matrix.target }}/release/pulse-capture-native" dist/stage/pulse-capture
-          chmod +x dist/stage/pulse-capture
-          cp LICENSE-MIT LICENSE-APACHE dist/stage/
-          tar -czf "dist/PulseCapture-${VER}-macOS-${{ matrix.arch }}.tar.gz" -C dist/stage .
-          rm -rf dist/stage
+          mkdir -p dist dmg-root
+          APP="dmg-root/Pulse Capture.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/pulse-capture-native" "$APP/Contents/MacOS/pulse-capture"
+          chmod +x "$APP/Contents/MacOS/pulse-capture"
+          cp assets/brand/icon.png "$APP/Contents/Resources/icon.png"
+
+          # Generate macOS .icns icon from icon.png
+          mkdir -p pulse.iconset
+          for sz in 16 32 64 128 256 512; do
+            sips -z $sz $sz assets/brand/icon.png --out "pulse.iconset/icon_${sz}x${sz}.png" >/dev/null
+          done
+          iconutil -c icns pulse.iconset -o "$APP/Contents/Resources/AppIcon.icns" || true
+          rm -rf pulse.iconset
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Pulse Capture</string>
+            <key>CFBundleDisplayName</key><string>Pulse Capture</string>
+            <key>CFBundleIdentifier</key><string>com.pulsecapture.app</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>pulse-capture</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Pulse Capture ${VER}" -srcfolder dmg-root -ov -format UDZO \
+            "dist/PulseCapture-${VER}-macOS-${{ matrix.arch }}.dmg"
+          rm -rf dmg-root
           ls -lh dist/
 
-      - name: Upload macOS artifacts
+      - name: Upload macOS ${{ matrix.arch }} installer
         uses: actions/upload-artifact@v4
         with:
           name: dist-macos-${{ matrix.arch }}
           path: dist/*
 
   build-linux:
-    name: Build Linux (${{ matrix.arch }})
+    name: Build Linux ${{ matrix.arch }} Installer (.deb)
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
+            deb_arch: amd64
             runner: ubuntu-24.04
           - arch: aarch64
+            deb_arch: arm64
             runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
@@ -235,30 +220,56 @@ jobs:
           ./target/release/pulse-capture-native --version
           ./target/release/pulse-capture-native --help
 
-      - name: Package Linux tar.gz
+      - name: Build Linux Debian/Ubuntu Installer (.deb)
         run: |
           TAG="${GITHUB_REF_NAME:-v0.3.0}"
           VER="${TAG#v}"
-          mkdir -p dist/stage
-          cp target/release/pulse-capture-native dist/stage/pulse-capture
-          chmod +x dist/stage/pulse-capture
-          cp LICENSE-MIT LICENSE-APACHE dist/stage/
-          tar -czf "dist/PulseCapture-${VER}-Linux-${{ matrix.arch }}.tar.gz" -C dist/stage .
-          rm -rf dist/stage
+          PKG="deb-pkg"
+          mkdir -p dist "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" "$PKG/usr/share/doc/pulse-capture"
+          cp target/release/pulse-capture-native "$PKG/usr/bin/pulse-capture"
+          chmod 0755 "$PKG/usr/bin/pulse-capture"
+          cp assets/brand/icon.png "$PKG/usr/share/icons/hicolor/256x256/apps/pulse-capture.png"
+          cp LICENSE-MIT LICENSE-APACHE "$PKG/usr/share/doc/pulse-capture/"
+
+          cat > "$PKG/usr/share/applications/pulse-capture.desktop" <<EOF
+          [Desktop Entry]
+          Name=Pulse Capture
+          Comment=100% Pure Rust Game & Screen Recorder
+          Exec=/usr/bin/pulse-capture
+          Icon=pulse-capture
+          Terminal=false
+          Type=Application
+          Categories=AudioVideo;Recorder;Utility;
+          EOF
+
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: pulse-capture
+          Version: ${VER}
+          Section: video
+          Priority: optional
+          Architecture: ${{ matrix.deb_arch }}
+          Maintainer: YounesBDz <https://github.com/YounesBDz/pulse-capture>
+          Description: Pulse Capture — 100% Pure Rust Game & Screen Recorder
+           Lightweight native GPU-rendered screen & game recorder with Instant Replay,
+           floating overlay, lossless MP4 clip trimmer, and live audio monitor.
+          EOF
+
+          dpkg-deb --build --root-owner-group "$PKG" "dist/PulseCapture-${VER}-Linux-${{ matrix.arch }}.deb"
+          rm -rf "$PKG"
           ls -lh dist/
 
-      - name: Upload Linux artifacts
+      - name: Upload Linux ${{ matrix.arch }} installer
         uses: actions/upload-artifact@v4
         with:
           name: dist-linux-${{ matrix.arch }}
           path: dist/*
 
   release:
-    name: Attest & Publish GitHub Release (All 6 Platforms)
-    needs: [build-windows-x64, build-windows-arm64, build-macos, build-linux]
+    name: Attest & Publish GitHub Release (All 6 Installers)
+    needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all platform artifacts
+      - name: Download all platform installers
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
@@ -276,8 +287,8 @@ jobs:
         with:
           subject-path: |
             release-artifacts/PulseCapture-*.exe
-            release-artifacts/PulseCapture-*.zip
-            release-artifacts/PulseCapture-*.tar.gz
+            release-artifacts/PulseCapture-*.dmg
+            release-artifacts/PulseCapture-*.deb
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -287,6 +298,6 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/PulseCapture-*.exe
-            release-artifacts/PulseCapture-*.zip
-            release-artifacts/PulseCapture-*.tar.gz
+            release-artifacts/PulseCapture-*.dmg
+            release-artifacts/PulseCapture-*.deb
             release-artifacts/SHA256SUMS.txt

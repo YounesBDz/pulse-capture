@@ -723,7 +723,7 @@ pub mod engine {
                         && st.success()
                         && out_path.exists()
                     {
-                        return Ok(out_str);
+                        return Ok(out_str.clone());
                     }
                 }
                 let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".into());
