@@ -38,7 +38,7 @@ jobs:
       - name: Run portable unit tests
         run: |
           cargo test --lib --workspace
-          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+          cargo test --test audit_e2e -- settings_roundtrip gallery_list resolution_scaler engine_error_states
 
       - name: Build Pulse Capture (Windows ${{ matrix.arch }})
         run: cargo build --release -p pulse-capture-native
@@ -110,7 +110,7 @@ jobs:
         if: matrix.arch == 'aarch64'
         run: |
           cargo test --lib --workspace
-          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+          cargo test --test audit_e2e -- settings_roundtrip gallery_list resolution_scaler engine_error_states
 
       - name: Build Pulse Capture (macOS ${{ matrix.arch }})
         run: cargo build --release --target ${{ matrix.target }} -p pulse-capture-native
@@ -210,7 +210,7 @@ jobs:
       - name: Run portable unit tests
         run: |
           cargo test --lib --workspace
-          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+          cargo test --test audit_e2e -- settings_roundtrip gallery_list resolution_scaler engine_error_states
 
       - name: Build Pulse Capture (Linux ${{ matrix.arch }})
         run: cargo build --release -p pulse-capture-native
