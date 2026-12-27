@@ -1,4 +1,4 @@
-name: Release Windows Installer
+name: Release Multi-Platform (Windows, macOS, Linux)
 
 on:
   push:
@@ -12,8 +12,8 @@ permissions:
   attestations: write
 
 jobs:
-  build-windows:
-    name: Build Windows x64 NSIS Installer & Portable Zip
+  build-windows-x64:
+    name: Build Windows x86_64 (Installer, Portable Zip & EXE)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -25,13 +25,21 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Build Pulse Capture (Pure Rust Native GUI)
+      - name: Run portable unit tests
+        run: |
+          cargo test --lib --workspace
+          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+
+      - name: Build Pulse Capture (Windows x86_64)
         run: cargo build --release -p pulse-capture-native
 
-      - name: Run core tests
-        run: cargo test -p pulse-capture-core
+      - name: Smoke test CLI flags
+        shell: pwsh
+        run: |
+          .\target\release\pulse-capture-native.exe --version
+          .\target\release\pulse-capture-native.exe --help
 
-      - name: Build Windows NSIS (.exe) installer, portable zip, and SHA256SUMS.txt
+      - name: Package Windows x64 NSIS Installer, standalone EXE & portable ZIP
         shell: pwsh
         run: |
           $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
@@ -43,9 +51,9 @@ jobs:
             if ($cmd) { $makensis = $cmd.Source } else { throw "makensis.exe not found after install" }
           }
 
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.2.0" }
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.3.0" }
           $ver = $tag.TrimStart('v')
-          $out = Join-Path $PWD "release-artifacts"
+          $out = Join-Path $PWD "dist"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
           $installerOut = Join-Path $out "PulseCapture-$ver-Windows-x64-Setup.exe"
@@ -64,23 +72,212 @@ jobs:
           $zipOut = Join-Path $out "PulseCapture-$ver-Windows-x86_64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
           Remove-Item $stage -Recurse -Force
-
-          $lines = @()
-          foreach ($f in @($installerOut, $exeOut, $zipOut)) {
-            $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-            $name = Split-Path $f -Leaf
-            $lines += "$h  $name"
-          }
-          $lines | Set-Content -Encoding ascii (Join-Path $out "SHA256SUMS.txt")
           Get-ChildItem $out
+
+      - name: Upload Windows x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64
+          path: dist/*
+
+  build-windows-arm64:
+    name: Build Windows ARM64 (Portable Zip)
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run portable unit tests
+        run: |
+          cargo test --lib --workspace
+          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+
+      - name: Build Pulse Capture (Windows ARM64)
+        run: cargo build --release -p pulse-capture-native
+
+      - name: Smoke test CLI flags
+        shell: pwsh
+        run: |
+          .\target\release\pulse-capture-native.exe --version
+          .\target\release\pulse-capture-native.exe --help
+
+      - name: Package Windows ARM64 portable ZIP
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.3.0" }
+          $ver = $tag.TrimStart('v')
+          $out = Join-Path $PWD "dist"
+          $stage = Join-Path $out "stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\pulse-capture-native.exe" (Join-Path $stage "PulseCapture.exe") -Force
+          Copy-Item "LICENSE-MIT" $stage -Force
+          Copy-Item "LICENSE-APACHE" $stage -Force
+          $zipOut = Join-Path $out "PulseCapture-$ver-Windows-aarch64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
+          Remove-Item $stage -Recurse -Force
+          Get-ChildItem $out
+
+      - name: Upload Windows ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-arm64
+          path: dist/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Run portable unit tests (native Apple Silicon)
+        if: matrix.arch == 'aarch64'
+        run: |
+          cargo test --lib --workspace
+          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+
+      - name: Build Pulse Capture (macOS ${{ matrix.arch }})
+        run: cargo build --release --target ${{ matrix.target }} -p pulse-capture-native
+
+      - name: Smoke test CLI flags
+        if: matrix.arch == 'aarch64'
+        run: |
+          ./target/${{ matrix.target }}/release/pulse-capture-native --version
+          ./target/${{ matrix.target }}/release/pulse-capture-native --help
+
+      - name: Package macOS tar.gz
+        run: |
+          TAG="${GITHUB_REF_NAME:-v0.3.0}"
+          VER="${TAG#v}"
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/pulse-capture-native" dist/stage/pulse-capture
+          chmod +x dist/stage/pulse-capture
+          cp LICENSE-MIT LICENSE-APACHE dist/stage/
+          tar -czf "dist/PulseCapture-${VER}-macOS-${{ matrix.arch }}.tar.gz" -C dist/stage .
+          rm -rf dist/stage
+          ls -lh dist/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/*
+
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native OpenGL / Wayland / X11 dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+
+      - name: Run portable unit tests
+        run: |
+          cargo test --lib --workspace
+          cargo test --test audit_e2e settings_roundtrip gallery_list resolution_scaler engine_error_states
+
+      - name: Build Pulse Capture (Linux ${{ matrix.arch }})
+        run: cargo build --release -p pulse-capture-native
+
+      - name: Smoke test CLI flags
+        run: |
+          ./target/release/pulse-capture-native --version
+          ./target/release/pulse-capture-native --help
+
+      - name: Package Linux tar.gz
+        run: |
+          TAG="${GITHUB_REF_NAME:-v0.3.0}"
+          VER="${TAG#v}"
+          mkdir -p dist/stage
+          cp target/release/pulse-capture-native dist/stage/pulse-capture
+          chmod +x dist/stage/pulse-capture
+          cp LICENSE-MIT LICENSE-APACHE dist/stage/
+          tar -czf "dist/PulseCapture-${VER}-Linux-${{ matrix.arch }}.tar.gz" -C dist/stage .
+          rm -rf dist/stage
+          ls -lh dist/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/*
+
+  release:
+    name: Attest & Publish GitHub Release (All 6 Platforms)
+    needs: [build-windows-x64, build-windows-arm64, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-artifacts
+          sha256sum PulseCapture-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            release-artifacts/PulseCapture-*-Windows-x64-Setup.exe
-            release-artifacts/PulseCapture-*-Windows-x64.exe
-            release-artifacts/PulseCapture-*-Windows-x86_64.zip
+            release-artifacts/PulseCapture-*.exe
+            release-artifacts/PulseCapture-*.zip
+            release-artifacts/PulseCapture-*.tar.gz
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -89,7 +286,7 @@ jobs:
           name: "Pulse Capture ${{ github.ref_name }}"
           generate_release_notes: true
           files: |
-            release-artifacts/PulseCapture-*-Windows-x64-Setup.exe
-            release-artifacts/PulseCapture-*-Windows-x64.exe
-            release-artifacts/PulseCapture-*-Windows-x86_64.zip
+            release-artifacts/PulseCapture-*.exe
+            release-artifacts/PulseCapture-*.zip
+            release-artifacts/PulseCapture-*.tar.gz
             release-artifacts/SHA256SUMS.txt

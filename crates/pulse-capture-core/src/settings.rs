@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
@@ -44,6 +46,12 @@ pub struct AppSettings {
     pub bitrate_mbps: u32,
     pub audio_loopback: bool,
     pub audio_mic: bool,
+    #[serde(default)]
+    pub output_audio_device_id: Option<String>,
+    #[serde(default)]
+    pub mic_audio_device_id: Option<String>,
+    #[serde(default)]
+    pub auto_replay_on_game: bool,
     pub output_dir: String,
     #[serde(default = "default_capture_mode")]
     pub capture_mode: String, // "fullscreen" | "display" | "window"
@@ -85,10 +93,13 @@ impl Default for AppSettings {
         Self {
             resolution: "Native".into(),
             fps: 60,
-            codec: "H.264 (NVENC)".into(),
+            codec: "H.264 (Auto: NVENC / HW / SW)".into(),
             bitrate_mbps: 16,
             audio_loopback: true,
             audio_mic: false,
+            output_audio_device_id: None,
+            mic_audio_device_id: None,
+            auto_replay_on_game: false,
             output_dir: default_dir.to_string_lossy().into_owned(),
             capture_mode: "fullscreen".into(),
             monitor_index: 0,
@@ -113,25 +124,62 @@ impl AppSettings {
             .unwrap_or_else(|| PathBuf::from("pulse-capture-settings.json"))
     }
 
-    pub fn load() -> Self {
-        let path = Self::config_path();
-        if let Ok(raw) = fs::read_to_string(&path)
+    /// Clamps and validates all user settings so corrupt/manual JSON edits never break capture.
+    pub fn sanitized(mut self) -> Self {
+        let def = Self::default();
+        self.fps = self.fps.clamp(15, 240);
+        self.bitrate_mbps = self.bitrate_mbps.clamp(2, 100);
+        self.replay_seconds = self.replay_seconds.clamp(30, 1200);
+        if !matches!(self.resolution.as_str(), "Native" | "1080p" | "720p") {
+            self.resolution = def.resolution;
+        }
+        if !matches!(self.capture_mode.as_str(), "fullscreen" | "display" | "window") {
+            self.capture_mode = def.capture_mode;
+        }
+        if !matches!(
+            self.overlay_position.as_str(),
+            "top-right" | "top-left" | "bottom-right" | "bottom-left"
+        ) {
+            self.overlay_position = def.overlay_position;
+        }
+        if !matches!(self.theme.as_str(), "dark" | "light") {
+            self.theme = def.theme;
+        }
+        if self.output_dir.trim().is_empty() {
+            self.output_dir = def.output_dir;
+        }
+        if self.replay_output_dir.trim().is_empty() {
+            self.replay_output_dir = def.replay_output_dir;
+        }
+        self
+    }
+
+    pub fn load_from_path(path: &std::path::Path) -> Self {
+        if let Ok(raw) = fs::read_to_string(path)
             && let Ok(parsed) = serde_json::from_str::<Self>(&raw)
         {
-            return parsed;
+            return parsed.sanitized();
         }
         Self::default()
     }
 
-    pub fn save(&self) -> Result<()> {
-        let path = Self::config_path();
+    pub fn load() -> Self {
+        Self::load_from_path(&Self::config_path())
+    }
+
+    pub fn save_to_path(&self, path: &std::path::Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
+        let clean = self.clone().sanitized();
+        let json = serde_json::to_string_pretty(&clean)
             .map_err(|e| crate::error::CaptureError::InvalidConfig(e.to_string()))?;
         fs::write(path, json)?;
         Ok(())
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_to_path(&Self::config_path())
     }
 
     pub fn ensure_output_dir(&self) -> Result<PathBuf> {
@@ -151,7 +199,8 @@ impl AppSettings {
     }
 }
 
-/// Opens the native Windows folder picker dialog on an STA thread and returns the chosen path.
+/// Opens the native OS folder picker dialog and returns the chosen path.
+#[cfg(windows)]
 pub fn pick_folder_dialog(title: &str) -> Option<String> {
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     std::thread::spawn(move || {
@@ -186,4 +235,46 @@ pub fn pick_folder_dialog(title: &str) -> Option<String> {
     .join()
     .ok()
     .flatten()
+}
+
+/// Opens the native macOS folder picker via AppleScript (`osascript`).
+#[cfg(target_os = "macos")]
+pub fn pick_folder_dialog(title: &str) -> Option<String> {
+    let safe_title = title.replace('"', "'");
+    let script = format!("POSIX path of (choose folder with prompt \"{safe_title}\")");
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() { None } else { Some(path) }
+}
+
+/// Opens the native Linux folder picker via `zenity` or `kdialog`.
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_folder_dialog(title: &str) -> Option<String> {
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title", title])
+        .output()
+        && out.status.success()
+    {
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    if let Ok(out) = std::process::Command::new("kdialog")
+        .args(["--getexistingdirectory", ".", "--title", title])
+        .output()
+        && out.status.success()
+    {
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
 }

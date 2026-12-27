@@ -10,10 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
+use serde::Serialize;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
+    DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    MMDeviceEnumerator, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE,
@@ -21,8 +23,9 @@ use windows::Win32::Media::KernelStreaming::{
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CoUninitialize, STGM_READ,
 };
+use windows_core::PCWSTR;
 
 use crate::error::{CaptureError, Result};
 
@@ -32,6 +35,72 @@ pub const TARGET_SAMPLE_RATE: u32 = 48_000;
 pub const TARGET_CHANNELS: usize = 2;
 
 const WAVE_FORMAT_PCM: u16 = 1;
+
+/// Descriptor for an active Windows WASAPI audio endpoint.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Enumerates active Windows audio playback (`is_mic = false`) or capture (`is_mic = true`) devices.
+pub fn enumerate_audio_devices(is_mic: bool) -> Vec<AudioDeviceInfo> {
+    let mut devices = Vec::new();
+    // SAFETY: Initialize COM MTA for enumeration on this thread if not already initialized.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let should_uninit = com_hr.is_ok();
+
+    let flow = if is_mic { eCapture } else { eRender };
+    let _ = (|| -> Result<()> {
+        let enumerator: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        let default_id = unsafe { enumerator.GetDefaultAudioEndpoint(flow, eConsole) }
+            .ok()
+            .and_then(|d| unsafe { d.GetId().ok() })
+            .and_then(|p| {
+                let s = unsafe { p.to_string().ok() };
+                unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+                s
+            });
+
+        let collection = unsafe { enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)? };
+        let count = unsafe { collection.GetCount()? };
+        for i in 0..count {
+            let Ok(dev) = (unsafe { collection.Item(i) }) else {
+                continue;
+            };
+            let Ok(id_pwstr) = (unsafe { dev.GetId() }) else {
+                continue;
+            };
+            let id = unsafe { id_pwstr.to_string().unwrap_or_default() };
+            unsafe { CoTaskMemFree(Some(id_pwstr.0 as *const _)) };
+            if id.is_empty() {
+                continue;
+            }
+            let name = unsafe { dev.OpenPropertyStore(STGM_READ) }
+                .ok()
+                .and_then(|store| unsafe { store.GetValue(&PKEY_Device_FriendlyName).ok() })
+                .map(|pv| pv.to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Audio Device {}", i + 1));
+
+            let is_default = default_id.as_deref() == Some(id.as_str());
+            devices.push(AudioDeviceInfo {
+                id,
+                name,
+                is_default,
+            });
+        }
+        Ok(())
+    })();
+
+    if should_uninit {
+        unsafe { CoUninitialize() };
+    }
+    devices
+}
 
 /// Which WASAPI endpoint role to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +131,13 @@ pub struct WasapiCapture {
 }
 
 impl WasapiCapture {
-    /// Starts capturing the requested WASAPI endpoint on a background thread.
+    /// Starts capturing the default requested WASAPI endpoint on a background thread.
     pub fn start(source: WasapiSource) -> Result<Self> {
+        Self::start_with_device(source, None)
+    }
+
+    /// Starts capturing a specific WASAPI device ID (or default if `None`) on a background thread.
+    pub fn start_with_device(source: WasapiSource, device_id: Option<String>) -> Result<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let (tx, rx) = crossbeam_channel::bounded::<AudioChunk>(64);
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<()>>(1);
@@ -75,7 +149,7 @@ impl WasapiCapture {
                 WasapiSource::Microphone => "pulse-wasapi-mic".into(),
             })
             .spawn(move || {
-                run_wasapi_thread(source, stop_clone, tx, ready_tx);
+                run_wasapi_thread(source, device_id, stop_clone, tx, ready_tx);
             })
             .map_err(|e| CaptureError::Audio(format!("failed to spawn WASAPI thread: {e}")))?;
 
@@ -130,6 +204,7 @@ enum SampleEncoding {
 
 fn run_wasapi_thread(
     source: WasapiSource,
+    device_id: Option<String>,
     stop: Arc<AtomicBool>,
     tx: Sender<AudioChunk>,
     ready_tx: Sender<Result<()>>,
@@ -138,7 +213,7 @@ fn run_wasapi_thread(
     let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let should_uninit = com_hr.is_ok();
 
-    let init_result = init_wasapi_client(source);
+    let init_result = init_wasapi_client(source, device_id.as_deref());
     let (audio_client, capture_client, sample_rate, channels, encoding) = match init_result {
         Ok(v) => {
             let _ = ready_tx.send(Ok(()));
@@ -249,6 +324,7 @@ fn run_wasapi_thread(
 
 fn init_wasapi_client(
     source: WasapiSource,
+    device_id: Option<&str>,
 ) -> Result<(IAudioClient, IAudioCaptureClient, u32, usize, SampleEncoding)> {
     // SAFETY: COM is initialized on this thread.
     let enumerator: IMMDeviceEnumerator =
@@ -258,7 +334,15 @@ fn init_wasapi_client(
         WasapiSource::SystemLoopback => eRender,
         WasapiSource::Microphone => eCapture,
     };
-    let device = unsafe { enumerator.GetDefaultAudioEndpoint(data_flow, eConsole)? };
+    let device = if let Some(id_str) = device_id.filter(|s| !s.trim().is_empty()) {
+        let wide: Vec<u16> = id_str.encode_utf16().chain(std::iter::once(0)).collect();
+        match unsafe { enumerator.GetDevice(PCWSTR(wide.as_ptr())) } {
+            Ok(d) => d,
+            Err(_) => unsafe { enumerator.GetDefaultAudioEndpoint(data_flow, eConsole)? },
+        }
+    } else {
+        unsafe { enumerator.GetDefaultAudioEndpoint(data_flow, eConsole)? }
+    };
     let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
 
     // SAFETY: `GetMixFormat` returns a CoTaskMem-allocated `WAVEFORMATEX`.

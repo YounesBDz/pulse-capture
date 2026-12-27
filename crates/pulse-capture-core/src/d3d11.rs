@@ -6,8 +6,18 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread,
+    D3D11_BIND_RENDER_TARGET, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+    ID3D11Multithread, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoDevice,
+    ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorOutputView,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
@@ -182,11 +192,165 @@ impl D3d11Context {
         })
     }
 
-    /// Wraps this device for `rusty_nvenc` zero-copy D3D11 encoding.
+    /// Wraps this device for `rusty_nvenc` zero-copy D3D11 encoding (x86_64 Windows only).
+    #[cfg(target_arch = "x86_64")]
     pub fn to_nvenc_device(&self) -> Result<rusty_nvenc::D3d11Device> {
         // SAFETY: `self.device.as_raw()` is a live, multithreaded `ID3D11Device` on an NVIDIA GPU.
         // `rusty_nvenc::D3d11Device::from_raw` AddRefs it and releases its own reference on Drop.
         let nv_dev = unsafe { rusty_nvenc::D3d11Device::from_raw(self.device.as_raw())? };
         Ok(nv_dev)
+    }
+}
+
+/// Computes even target dimensions from capture size and user resolution preset (`Native`, `1080p`, `720p`).
+pub fn resolve_target_dimensions(src_w: u32, src_h: u32, preset: &str) -> (u32, u32) {
+    let max_h = match preset {
+        "1080p" => Some(1080u32),
+        "720p" => Some(720u32),
+        _ => None,
+    };
+    let (w, h) = match max_h {
+        Some(target_h) if src_h > target_h && src_h > 0 => {
+            let scaled_w = ((src_w as f64 * target_h as f64) / src_h as f64).round() as u32;
+            (scaled_w, target_h)
+        }
+        _ => (src_w, src_h),
+    };
+    // H.264 requires even width/height >= 64.
+    (((w / 2) * 2).max(64), ((h / 2) * 2).max(64))
+}
+
+/// Zero-copy D3D11 GPU hardware texture scaler (`ID3D11VideoProcessor`).
+pub struct GpuTextureScaler {
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+    output_tex: ID3D11Texture2D,
+    output_view: ID3D11VideoProcessorOutputView,
+}
+
+impl GpuTextureScaler {
+    /// Creates a GPU-only video processor scaling `src_w×src_h` BGRA textures to `dst_w×dst_h` BGRA.
+    pub fn new(
+        d3d: &D3d11Context,
+        src_w: u32,
+        src_h: u32,
+        dst_w: u32,
+        dst_h: u32,
+        fps: u32,
+    ) -> Result<Self> {
+        let video_device: ID3D11VideoDevice = d3d.device.cast()?;
+        let video_context: ID3D11VideoContext = d3d.context.cast()?;
+
+        let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: DXGI_RATIONAL {
+                Numerator: fps.max(1),
+                Denominator: 1,
+            },
+            InputWidth: src_w,
+            InputHeight: src_h,
+            OutputFrameRate: DXGI_RATIONAL {
+                Numerator: fps.max(1),
+                Denominator: 1,
+            },
+            OutputWidth: dst_w,
+            OutputHeight: dst_h,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        };
+
+        let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc)? };
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0)? };
+
+        let tex_desc = D3D11_TEXTURE2D_DESC {
+            Width: dst_w,
+            Height: dst_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut output_tex: Option<ID3D11Texture2D> = None;
+        unsafe {
+            d3d.device
+                .CreateTexture2D(&tex_desc, None, Some(&mut output_tex))?;
+        }
+        let output_tex = output_tex.ok_or_else(|| {
+            CaptureError::Pipeline("CreateTexture2D for GPU scaler returned null".into())
+        })?;
+
+        let out_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
+        unsafe {
+            video_device.CreateVideoProcessorOutputView(
+                &output_tex,
+                &enumerator,
+                &out_view_desc,
+                Some(&mut output_view),
+            )?;
+        }
+        let output_view = output_view.ok_or_else(|| {
+            CaptureError::Pipeline("CreateVideoProcessorOutputView returned null".into())
+        })?;
+
+        Ok(Self {
+            video_device,
+            video_context,
+            enumerator,
+            processor,
+            output_tex,
+            output_view,
+        })
+    }
+
+    /// Scales `src` into the internal GPU target texture and returns a reference to it (zero CPU bytes).
+    pub fn scale(&self, src: &ID3D11Texture2D) -> Result<&ID3D11Texture2D> {
+        let in_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        let mut in_view = None;
+        unsafe {
+            self.video_device.CreateVideoProcessorInputView(
+                src,
+                &self.enumerator,
+                &in_view_desc,
+                Some(&mut in_view),
+            )?;
+        }
+        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(in_view),
+            ..Default::default()
+        }];
+        let res = unsafe {
+            self.video_context
+                .VideoProcessorBlt(&self.processor, &self.output_view, 0, &streams)
+        };
+        // SAFETY: Always release the temporary `ID3D11VideoProcessorInputView` COM ref after Blt.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
+        }
+        res?;
+        Ok(&self.output_tex)
     }
 }

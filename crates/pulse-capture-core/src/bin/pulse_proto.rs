@@ -1,6 +1,13 @@
 //! Milestone 1 CLI Prototype: Windows.Graphics.Capture -> NVENC D3D11 (zero-copy)
 //! + WASAPI loopback/mic -> Media Foundation AAC-LC -> MP4 with QPC drift-locked A/V sync.
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn main() {
+    eprintln!("pulse-proto requires Windows x86_64 with NVIDIA NVENC; use pulse-capture-native instead.");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod win_x64 {
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -57,7 +64,7 @@ struct Args {
     mic: bool,
 }
 
-fn main() -> Result<()> {
+pub fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -319,4 +326,10 @@ fn run(args: Args) -> Result<()> {
     );
 
     Ok(())
+}
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn main() -> anyhow::Result<()> {
+    win_x64::main()
 }

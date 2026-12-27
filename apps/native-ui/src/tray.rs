@@ -1,13 +1,21 @@
-//! Native Windows System Tray integration for Pulse Capture.
-
-use std::thread;
-use std::time::Duration;
+//! System Tray integration (native Win32 tray icon on Windows; clean window exit on macOS/Linux).
 
 use crossbeam_channel::Sender;
+
+#[cfg(windows)]
+use std::thread;
+#[cfg(windows)]
+use std::time::Duration;
+#[cfg(windows)]
 use egui::{ViewportCommand, ViewportId};
+#[cfg(windows)]
 use tracing::warn;
+#[cfg(windows)]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+#[cfg(windows)]
+use tray_icon::{
+    Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -19,10 +27,22 @@ pub enum TrayAction {
     Exit,
 }
 
+#[cfg(windows)]
 pub struct SystemTrayHandle {
     _tray: TrayIcon,
 }
 
+#[cfg(not(windows))]
+pub struct SystemTrayHandle;
+
+#[cfg(not(windows))]
+impl SystemTrayHandle {
+    pub fn create(_ctx: egui::Context, _tx: Sender<TrayAction>) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(windows)]
 impl SystemTrayHandle {
     pub fn create(ctx: egui::Context, tx: Sender<TrayAction>) -> Option<Self> {
         let open_item = MenuItem::with_id("open", "Open Pulse Capture", true, None);
@@ -133,6 +153,7 @@ impl SystemTrayHandle {
     }
 }
 
+#[cfg(windows)]
 fn load_tray_icon() -> Option<TrayIconImage> {
     let bytes = include_bytes!("../../../assets/brand/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();

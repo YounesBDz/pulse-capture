@@ -406,13 +406,13 @@ unsafe fn bgra_to_nv12(
     for row in 0..height {
         let row_ptr = unsafe { src.add(row * src_pitch) };
         let y_row = &mut y_plane[row * width..(row + 1) * width];
-        for col in 0..width {
+        for (col, y_slot) in y_row.iter_mut().enumerate().take(width) {
             let p = col * 4;
             let b = unsafe { *row_ptr.add(p) } as i32;
             let g = unsafe { *row_ptr.add(p + 1) } as i32;
             let r = unsafe { *row_ptr.add(p + 2) } as i32;
             let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            y_row[col] = y.clamp(16, 235) as u8;
+            *y_slot = y.clamp(16, 235) as u8;
         }
         if row % 2 == 0 {
             let uv_row = &mut uv_plane[(row / 2) * width..(row / 2 + 1) * width];

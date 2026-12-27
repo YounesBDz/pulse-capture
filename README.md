@@ -4,23 +4,24 @@
 
 <br />
 
-**A universal, hardware-accelerated game recorder for every Windows 10/11 PC — 100% Pure Rust.**
-*Native GPU UI (Zero WebView2 / Zero Electron) • NVIDIA NVENC Zero-Copy • AMD AMF & Intel Quick Sync HW • Built-in Software H.264 Fallback • GOP Instant Replay • QPC Drift-Locked WASAPI AAC • Zero DLL Injection*
+**A universal, hardware-accelerated game & screen recorder for Windows, macOS, and Linux — 100% Pure Rust.**
+*Dark Graphite Studio GPU UI (Zero WebView / Zero Electron) • Zero-Copy NVENC D3D11 + GPU Scaler • AMD AMF & Intel QSV • Apple VideoToolbox • Linux x64/ARM64 • GOP Instant Replay • Lossless MP4 Trimmer • Zero DLL Injection*
 
 <br />
 
-[![Rust](https://img.shields.io/badge/Rust-2024%20Pure%20Native-0B0D14?style=for-the-badge&logo=rust&logoColor=7C5CFF)](https://www.rust-lang.org/)
-[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0B0D14?style=for-the-badge&logo=windows&logoColor=22D3EE)](https://microsoft.com/windows)
-[![Universal GPU](https://img.shields.io/badge/GPU-NVENC%20%7C%20AMF%20%7C%20QSV%20%7C%20SW-0B0D14?style=for-the-badge&logo=nvidia&logoColor=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
-[![Zero WebView2](https://img.shields.io/badge/GUI-Zero%20WebView2-0B0D14?style=for-the-badge&logoColor=22D3EE)](#speed-ram--overhead-comparison)
-[![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=141826&color=34D399)](https://github.com/YounesBDz/pulse-capture/releases)
-[![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-0B0D14?style=for-the-badge&labelColor=141826&color=7C5CFF)](#license)
+[![Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20Native-101216?style=for-the-badge&logo=rust&logoColor=EF4444)](https://www.rust-lang.org/)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download)
+[![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download)
+[![Zero WebView](https://img.shields.io/badge/GUI-Zero%20WebView%20%2F%20Electron-101216?style=for-the-badge&logoColor=22D3EE)](#speed-ram--overhead-comparison)
+[![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=171A21&color=22C55E)](https://github.com/YounesBDz/pulse-capture/releases)
+[![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-101216?style=for-the-badge&labelColor=171A21&color=EF4444)](#license)
 
 <br /><br />
 
-[![Download Windows Installer](https://img.shields.io/badge/⬇%20Download%20Windows%20Installer%20(.exe)-v0.2.0-7C5CFF?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x64-Setup.exe)
-[![Download Portable Zip](https://img.shields.io/badge/⬇%20Download%20Portable%20(.zip)-v0.2.0-22D3EE?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x86_64.zip)
-[![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-34D399?style=for-the-badge&labelColor=141826)](https://github.com/YounesBDz/pulse-capture/releases)
+[![Windows Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe)
+[![Windows Portable](https://img.shields.io/badge/⬇%20Windows%20x64%20%2F%20ARM64%20(.zip)-v0.3.0-22D3EE?style=for-the-badge&labelColor=171A21)](#download)
+[![macOS Download](https://img.shields.io/badge/⬇%20macOS%20Apple%20Silicon%20%2F%20Intel-v0.3.0-22C55E?style=for-the-badge&labelColor=171A21)](#download)
+[![Linux Download](https://img.shields.io/badge/⬇%20Linux%20x64%20%2F%20ARM64-v0.3.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 
 <br />
 
@@ -28,11 +29,11 @@
 
 <br /><br />
 
-<img src="assets/readme/ui-real-home.png" alt="Pulse Capture Desktop UI" width="100%" />
+<img src="assets/readme/ui-real-home.png" alt="Pulse Capture v0.3.0 Dark Graphite Studio UI" width="100%" />
 
 <br /><br />
 
-<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture Floating Overlay, Built-In Player and System Tray" width="100%" />
+<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture Floating Overlay, Native Player + Lossless Trimmer, and System Tray" width="100%" />
 
 </div>
 
@@ -41,7 +42,7 @@
 ## Why Pulse Capture?
 
 <p align="center">
-  <img src="assets/readme/why-pulse-capture.png" alt="Why Pulse Capture?" width="100%" />
+  <img src="assets/readme/why-pulse-capture.png" alt="Why Pulse Capture v0.3.0?" width="100%" />
 </p>
 
 ---
@@ -52,7 +53,7 @@
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
 
-> **Note:** Pulse Capture v0.2.0 numbers reflect the 100% Pure Rust native GUI release build (`~18.6 MB` standalone executable, zero WebView2/Chromium, verified `host_bytes = 0` on RTX 4050). Competitor ranges reflect typical observed Windows 11 footprints and vary with plugins, scenes, and replay buffer duration.
+> **Note:** Pulse Capture v0.3.0 numbers reflect the 100% Pure Rust native GPU release build (zero WebView2/Chromium, zero Electron, verified `host_bytes = 0` on RTX 4050, `12.5 ms` Pause/Resume A/V delta, `17/17` automated tests passing). Competitor ranges reflect typical observed footprints and vary with plugins, scenes, and replay buffer duration.
 
 ---
 
@@ -75,7 +76,7 @@
 ## Design System
 
 <p align="center">
-  <img src="assets/readme/design-system.png" alt="Pulse Capture Design System" width="100%" />
+  <img src="assets/readme/design-system.png" alt="Pulse Capture Dark Graphite Studio Design System" width="100%" />
 </p>
 
 ---
@@ -84,44 +85,55 @@
 
 ```mermaid
 flowchart LR
-    WGC["Windows.Graphics.Capture"] -->|"ID3D11Texture2D"| RING["D3D11 6-Slot GPU Ring"]
-    RING -->|"NVENC Zero-Copy / AMF / QSV / SW"| ENC["Universal Video Encoder"]
-    LB["WASAPI Loopback"] --> MIX["QPC Drift-Locked Mixer"]
-    MIC["WASAPI Mic"] --> MIX
-    MIX --> AAC["Media Foundation AAC-LC"]
-    ENC -->|"90 kHz PTS"| OUT["MP4 Muxer / GOP Replay Ring"]
+    CAP["Native OS Capture<br/>Windows WGC / macOS AVFoundation / Linux X11"] -->|"GPU Surface / Frames"| SCALE["Hardware Scaler<br/>D3D11 VideoProcessor / VideoToolbox / x264"]
+    SCALE -->|"NVENC Zero-Copy / AMF / QSV / VT / SW"| ENC["Universal H.264 Encoder"]
+    AUD["Audio Capture<br/>WASAPI Loopback+Mic / CoreAudio / PulseAudio"] --> MIX["Drift-Locked Audio Mixer"]
+    MIX --> AAC["48 kHz Stereo AAC-LC"]
+    ENC -->|"90 kHz PTS"| OUT["MP4 Muxer / GOP Replay Ring / Lossless Trimmer"]
     AAC -->|"48 kHz PTS"| OUT
-    OUT -.->|"Telemetry & Metadata Only"| UI["Pure Rust Native GPU UI (Zero WebView2)"]
+    OUT -.->|"Telemetry & Audio Meter Only"| UI["100% Pure Rust Dark Graphite Studio UI (egui/eframe)"]
 ```
 
 ---
 
-## Download
+## Download (All 6 Platforms)
 
-Every release is automatically built by GitHub Actions on `windows-latest` with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and `SHA256SUMS.txt`.
+Every release is built automatically on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and verified with a unified [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt).
 
-- **Windows 10/11 Installer (Recommended):** [PulseCapture-0.2.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x64-Setup.exe)
-- **Portable Executable (No Install):** [PulseCapture-0.2.0-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/PulseCapture-0.2.0-Windows-x86_64.zip)
-- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.2.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+| Platform | Architecture | Download | Notes |
+|---|---|---|---|
+| **Windows 10/11** | x86_64 (Installer) | [PulseCapture-0.3.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x64-Setup.exe) | Recommended — Start Menu + Desktop shortcut, zero external dependencies |
+| **Windows 10/11** | x86_64 (Portable) | [PulseCapture-0.3.0-Windows-x86_64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-x86_64.zip) | Standalone `.exe`, zero `ffmpeg`, NVENC / AMF / QSV / SW auto |
+| **Windows 11 on ARM** | ARM64 (Portable) | [PulseCapture-0.3.0-Windows-aarch64.zip](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Windows-aarch64.zip) | Native ARM64 Media Foundation HW / SW + WASAPI |
+| **macOS** | Apple Silicon (ARM64) | [PulseCapture-0.3.0-macOS-aarch64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-aarch64.tar.gz) | VideoToolbox H.264 + `screencapture` (requires `brew install ffmpeg` for recording) |
+| **macOS** | Intel (x86_64) | [PulseCapture-0.3.0-macOS-x86_64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-macOS-x86_64.tar.gz) | VideoToolbox H.264 + `screencapture` (requires `brew install ffmpeg` for recording) |
+| **Linux** | x86_64 | [PulseCapture-0.3.0-Linux-x86_64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-x86_64.tar.gz) | X11/PulseAudio/PipeWire + `grim`/`scrot`/`ffmpeg` |
+| **Linux on ARM** | ARM64 | [PulseCapture-0.3.0-Linux-aarch64.tar.gz](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/PulseCapture-0.3.0-Linux-aarch64.tar.gz) | Native aarch64 binary for Raspberry Pi / ARM64 desktops |
+
+- **Checksums:** [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
 ## Build From Source
 
-No Node.js, no Electron, no WebView2 SDK required — just Rust stable on Windows 10/11:
+No Node.js, no Electron, no WebView2 SDK required — just Rust stable:
 
-```powershell
-# 1. Build Pulse Capture (Pure Rust Native GUI)
+```bash
+# 1. Build Pulse Capture (100% Pure Rust Native GUI)
 cargo build --release -p pulse-capture-native
 
 # 2. Launch Pulse Capture
-.\target\release\pulse-capture-native.exe
+./target/release/pulse-capture-native
 ```
 
-### Run Tests & CLI Prototype
-```powershell
-cargo test --workspace
-cargo run --release --bin pulse-proto -- --duration 10 --fps 60 --output clip.mp4
+### Linux Build Dependencies (Ubuntu / Debian)
+```bash
+sudo apt install pkg-config libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev libegl1-mesa-dev
+```
+
+### Run Tests
+```bash
+cargo test --workspace -- --test-threads=1
 ```
 
 ---

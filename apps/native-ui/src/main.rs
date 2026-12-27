@@ -7,7 +7,6 @@ mod theme;
 mod tray;
 
 use std::collections::{HashMap, HashSet};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -18,18 +17,21 @@ use egui::{
     Color32, ColorImage, CornerRadius, Frame, Margin, Pos2, RichText, Stroke, TextureHandle,
     TextureOptions, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
-use hotkeys::{GlobalHotkeyManager, HotkeyAction};
+use hotkeys::{GlobalHotkeyManager, HotkeyAction, is_valid_hotkey};
 use icons::{Icon, paint_icon};
-use player::InAppVideoPlayer;
+use player::{InAppVideoPlayer, extract_mp4_thumbnail_native};
+use pulse_capture_core::audio::wasapi::{AudioDeviceInfo, enumerate_audio_devices};
 use pulse_capture_core::capture::{self, CaptureSources};
 use pulse_capture_core::engine::RecordingEngine;
 use pulse_capture_core::gallery::{self, ClipItem};
 use pulse_capture_core::settings::{self, AppSettings};
 use pulse_capture_core::telemetry::{GpuStatus, SystemTelemetry, TelemetryCollector};
+use pulse_capture_core::trim::trim_mp4_lossless;
 
 use theme::{
-    DARK, Palette, apply_visuals, card_frame, load_logo_texture, primary_action_button, setup_fonts,
-    sora_font,
+    DARK, Palette, RecordVisualState, apply_visuals, card_frame, circular_record_button,
+    hero_frame, lerp_color, load_logo_texture, paint_audio_waveform, paint_live_status_badge,
+    primary_action_button, setup_fonts, sora_font, studio_button, studio_icon_chip, with_alpha,
 };
 use tray::{SystemTrayHandle, TrayAction};
 
@@ -61,6 +63,7 @@ struct Toast {
     title: String,
     detail: String,
     color: Color32,
+    created: Instant,
     expires: Instant,
 }
 
@@ -85,8 +88,14 @@ struct PulseNativeApp {
     gallery_search: String,
     preview_clip: Option<ClipItem>,
     video_player: Option<InAppVideoPlayer>,
+    trim_start: f64,
+    trim_end: f64,
+    output_audio_devices: Vec<AudioDeviceInfo>,
+    mic_audio_devices: Vec<AudioDeviceInfo>,
     renaming_path: Option<String>,
     rename_buf: String,
+    confirm_delete_path: Option<String>,
+    confirm_reset_settings: bool,
     last_poll: Instant,
     toast: Option<Toast>,
 
@@ -113,6 +122,11 @@ struct PulseNativeApp {
     _tray: Option<SystemTrayHandle>,
     tray_rx: Receiver<TrayAction>,
     allow_exit: bool,
+    is_hidden_to_tray: bool,
+
+    // Live audio waveform ring buffer (fixed stack array — zero allocations)
+    audio_wave_bars: [f32; 32],
+    last_wave_tick: Instant,
 
     // First-Run Setup Wizard Modal
     show_first_run: bool,
@@ -127,10 +141,22 @@ impl PulseNativeApp {
         setup_fonts(&cc.egui_ctx);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
 
-        let settings = AppSettings::load();
+        let mut settings = AppSettings::load();
         let engine = RecordingEngine::new();
-        if settings.replay_enabled {
-            let _ = engine.start_replay(&settings);
+        let mut startup_toast: Option<Toast> = None;
+        if settings.replay_enabled
+            && let Err(e) = engine.start_replay(&settings)
+        {
+            settings.replay_enabled = false;
+            let _ = settings.save();
+            let now = Instant::now();
+            startup_toast = Some(Toast {
+                title: "Instant Replay disabled".into(),
+                detail: format!("Could not auto-arm on startup: {e}"),
+                color: DARK.warning,
+                created: now,
+                expires: now + Duration::from_secs(5),
+            });
         }
         let mut telemetry_collector = TelemetryCollector::new();
         let gpu = telemetry_collector.gpu_status();
@@ -164,6 +190,8 @@ impl PulseNativeApp {
         let (thumb_tx, thumb_rx) = crossbeam_channel::unbounded();
         let (test_rec_tx, test_rec_rx) = crossbeam_channel::unbounded();
         let show_first_run = !settings.first_run_complete;
+        let output_audio_devices = enumerate_audio_devices(false);
+        let mic_audio_devices = enumerate_audio_devices(true);
 
         Self {
             engine,
@@ -179,10 +207,16 @@ impl PulseNativeApp {
             gallery_search: String::new(),
             preview_clip: None,
             video_player: None,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            output_audio_devices,
+            mic_audio_devices,
             renaming_path: None,
             rename_buf: String::new(),
+            confirm_delete_path: None,
+            confirm_reset_settings: false,
             last_poll: Instant::now(),
-            toast: None,
+            toast: startup_toast,
             logo_tex,
             thumbs: HashMap::new(),
             thumb_requested: HashSet::new(),
@@ -199,6 +233,9 @@ impl PulseNativeApp {
             _tray: tray,
             tray_rx,
             allow_exit: false,
+            is_hidden_to_tray: false,
+            audio_wave_bars: [0.0; 32],
+            last_wave_tick: Instant::now(),
             show_first_run,
             test_rec_running: false,
             test_rec_result: None,
@@ -218,11 +255,28 @@ impl PulseNativeApp {
         ));
     }
 
+    /// Hot-restarts the rolling Instant Replay buffer when source/duration settings change while armed.
+    fn restart_replay_if_active(&mut self, p: Palette) {
+        if self.engine.is_replay_active() {
+            self.engine.stop_replay();
+            if let Err(e) = self.engine.start_replay(&self.settings) {
+                self.push_toast("Replay restart failed", e.to_string(), p.recording);
+            } else {
+                self.push_toast(
+                    "Instant Replay updated",
+                    format!("{}s rolling buffer active", self.settings.replay_seconds),
+                    p.accent,
+                );
+            }
+        }
+    }
+
     fn process_tray_events(&mut self, ctx: &egui::Context, p: Palette) {
         let actions: Vec<TrayAction> = self.tray_rx.try_iter().collect();
         for act in actions {
             match act {
                 TrayAction::Open => {
+                    self.is_hidden_to_tray = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -230,8 +284,27 @@ impl PulseNativeApp {
                 TrayAction::ToggleRecord => self.toggle_record(p),
                 TrayAction::TogglePause => {
                     if self.engine.is_recording() {
-                        let _ = self.engine.toggle_pause();
-                        self.flash_overlay(2500);
+                        match self.engine.toggle_pause() {
+                            Ok(paused) => {
+                                self.flash_overlay(2500);
+                                self.push_toast(
+                                    if paused {
+                                        "Recording Paused"
+                                    } else {
+                                        "Recording Resumed"
+                                    },
+                                    "",
+                                    p.warning,
+                                );
+                            }
+                            Err(e) => self.push_toast("Pause failed", e.to_string(), p.recording),
+                        }
+                    } else {
+                        self.push_toast(
+                            "Not recording",
+                            "Start a recording before pausing",
+                            p.warning,
+                        );
                     }
                 }
                 TrayAction::SaveReplay => self.save_replay_now(p),
@@ -386,14 +459,13 @@ impl PulseNativeApp {
                             if ui.add(te).changed() {
                                 self.save_settings();
                             }
-                            if ui.button("Browse...").clicked() {
-                                if let Some(dir) =
+                            if ui.button("Browse...").clicked()
+                                && let Some(dir) =
                                     settings::pick_folder_dialog("Select Recordings Output Folder")
-                                {
-                                    self.settings.output_dir = dir;
-                                    self.save_settings();
-                                    self.refresh_clips();
-                                }
+                            {
+                                self.settings.output_dir = dir;
+                                self.save_settings();
+                                self.refresh_clips();
                             }
                         });
 
@@ -462,11 +534,11 @@ impl PulseNativeApp {
     }
 
     fn open_preview(&mut self, clip: ClipItem) {
+        let dur = clip.duration_sec.unwrap_or(10.0).max(0.1);
+        self.trim_start = 0.0;
+        self.trim_end = dur;
         self.video_player = if clip.kind == "video" {
-            Some(InAppVideoPlayer::open(
-                clip.path.clone(),
-                clip.duration_sec.unwrap_or(10.0),
-            ))
+            Some(InAppVideoPlayer::open(clip.path.clone(), dur))
         } else {
             None
         };
@@ -480,16 +552,67 @@ impl PulseNativeApp {
     }
 
     fn push_toast(&mut self, title: impl Into<String>, detail: impl Into<String>, color: Color32) {
+        let now = Instant::now();
         self.toast = Some(Toast {
             title: title.into(),
             detail: detail.into(),
             color,
-            expires: Instant::now() + Duration::from_secs(4),
+            created: now,
+            expires: now + Duration::from_secs(4),
         });
     }
 
+    fn record_visual_state(&self) -> RecordVisualState {
+        if self.telemetry.recording {
+            if self.telemetry.paused {
+                RecordVisualState::Paused
+            } else {
+                RecordVisualState::Recording
+            }
+        } else {
+            RecordVisualState::Idle
+        }
+    }
+
+    /// Shifts the live WASAPI audio level into the 32-bar fixed ring buffer (~24 Hz, zero allocations).
+    fn tick_audio_waveform(&mut self) {
+        if self.last_wave_tick.elapsed() < Duration::from_millis(42) {
+            return;
+        }
+        self.last_wave_tick = Instant::now();
+        let active = (self.telemetry.recording && !self.telemetry.paused)
+            || self.telemetry.replay_active;
+        if active {
+            let lvl = self.engine.audio_level();
+            self.audio_wave_bars.copy_within(1..32, 0);
+            self.audio_wave_bars[31] = lvl;
+        } else {
+            for b in &mut self.audio_wave_bars {
+                *b *= 0.80;
+                if *b < 0.005 {
+                    *b = 0.0;
+                }
+            }
+        }
+    }
+
     fn save_settings(&mut self) {
-        let _ = self.settings.save();
+        if let Err(e) = self.settings.save() {
+            self.push_toast("Settings save failed", e.to_string(), DARK.recording);
+        }
+    }
+
+    fn open_folder_or_toast(&mut self, dir_res: pulse_capture_core::error::Result<PathBuf>, p: Palette) {
+        match dir_res {
+            Ok(dir) => {
+                if let Err(e) = open_path_in_os(&dir.to_string_lossy()) {
+                    self.push_toast("Could not open folder", e.to_string(), p.recording);
+                }
+            }
+            Err(e) => {
+                self.push_toast("Invalid folder path", e.to_string(), p.recording);
+            }
+        }
     }
 
     fn refresh_clips(&mut self) {
@@ -596,7 +719,6 @@ impl PulseNativeApp {
         match self.engine.take_screenshot(&self.settings) {
             Ok(path) => {
                 self.refresh_clips();
-                self.flash_overlay(2000);
                 self.push_toast("Screenshot saved", file_name_only(&path), p.success);
             }
             Err(e) => self.push_toast("Screenshot failed", e.to_string(), p.recording),
@@ -722,7 +844,18 @@ impl PulseNativeApp {
                             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                         }
 
-                        ui.label(RichText::new("●").size(14.0).color(dot_col));
+                        let ov_time = ui.input(|i| i.time);
+                        let ov_pulse = ((ov_time * 4.2).sin() * 0.5 + 0.5) as f32;
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                        if is_rec {
+                            ui.painter().circle_filled(
+                                dot_rect.center(),
+                                4.5 + ov_pulse * 3.0,
+                                with_alpha(dot_col, (35.0 + ov_pulse * 70.0) as u8),
+                            );
+                        }
+                        ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
                         let status_resp = ui.add(
                             egui::Label::new(
                                 RichText::new(if is_rec {
@@ -804,7 +937,20 @@ impl PulseNativeApp {
             self.toggle_record(p);
         }
         if req_toggle_pause {
-            let _ = self.engine.toggle_pause();
+            match self.engine.toggle_pause() {
+                Ok(paused) => {
+                    self.push_toast(
+                        if paused {
+                            "Recording Paused"
+                        } else {
+                            "Recording Resumed"
+                        },
+                        "",
+                        p.warning,
+                    );
+                }
+                Err(e) => self.push_toast("Pause failed", e.to_string(), p.recording),
+            }
         }
     }
 }
@@ -815,8 +961,12 @@ impl eframe::App for PulseNativeApp {
         let dark = self.settings.theme != "light";
         let p = apply_visuals(&ctx, dark);
 
-        // Close-to-tray: intercept window close button (X) unless Exit was selected from System Tray
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit {
+        // Close-to-tray: intercept window close button (X) when System Tray is active (Windows)
+        if ctx.input(|i| i.viewport().close_requested())
+            && self._tray.is_some()
+            && !self.allow_exit
+        {
+            self.is_hidden_to_tray = true;
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
@@ -832,13 +982,31 @@ impl eframe::App for PulseNativeApp {
         self.process_global_hotkeys(p);
         self.poll_telemetry();
         self.drain_thumbnails(&ctx);
-        // Repaint at 30 Hz while in-app video player is playing, else 5 Hz for live telemetry.
-        let repaint_ms = if self.video_player.as_ref().is_some_and(|vp| vp.playing) {
-            33
-        } else {
-            200
-        };
-        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+        self.tick_audio_waveform();
+
+        // Lightweight native repaint scheduling:
+        // - Zero polling when hidden in System Tray (woken directly by hotkeys / tray events)
+        // - 30 Hz only while actively animating (recording, paused, video playback, toast, test)
+        // - Gentle ~16 Hz breathing pulse on Home idle
+        // - Low-power 2 Hz telemetry refresh on static tabs
+        if !self.is_hidden_to_tray {
+            let actively_animating = self.telemetry.recording
+                || self.telemetry.replay_active
+                || self.video_player.as_ref().is_some_and(|vp| vp.playing)
+                || self.toast.is_some()
+                || self.test_rec_running;
+            let repaint_ms = if actively_animating {
+                33
+            } else if self.nav == NavTab::Home {
+                60
+            } else {
+                500
+            };
+            ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+        }
+
+        let ui_time = ctx.input(|i| i.time);
+        let rec_state = self.record_visual_state();
 
         // Render native multi-viewport Floating Overlay if visible
         self.render_overlay_viewport(&ctx, p);
@@ -891,36 +1059,58 @@ impl eframe::App for PulseNativeApp {
                     } else {
                         label.to_string()
                     };
-                    let row_frame = Frame::new()
-                        .fill(if active { p.raised } else { Color32::TRANSPARENT })
-                        .stroke(if active {
-                            Stroke::new(1.0, p.border)
+                    let (row_rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(192.0, 38.0), egui::Sense::click());
+                    let hov = ui.ctx().animate_bool_with_time(
+                        egui::Id::unique(("nav_hov", label)),
+                        resp.hovered(),
+                        0.15,
+                    );
+                    let fill = if active {
+                        p.raised
+                    } else if hov > 0.01 {
+                        with_alpha(p.raised, (hov * 180.0) as u8)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter()
+                        .rect_filled(row_rect, CornerRadius::same(10), fill);
+                    if active {
+                        ui.painter().rect_stroke(
+                            row_rect,
+                            CornerRadius::same(10),
+                            Stroke::new(1.0, p.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Crisp glowing left indicator pill
+                        let bar = egui::Rect::from_min_max(
+                            Pos2::new(row_rect.left() + 2.0, row_rect.top() + 8.0),
+                            Pos2::new(row_rect.left() + 5.0, row_rect.bottom() - 8.0),
+                        );
+                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+                    }
+                    let icon_rect = egui::Rect::from_center_size(
+                        Pos2::new(row_rect.left() + 22.0, row_rect.center().y),
+                        Vec2::splat(16.0),
+                    );
+                    let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(icon_rect));
+                    let icon_col = if active {
+                        p.accent
+                    } else {
+                        lerp_color(p.muted, p.text, hov * 0.7)
+                    };
+                    paint_icon(&mut icon_ui, icon, 16.0, icon_col);
+                    ui.painter().text(
+                        Pos2::new(row_rect.left() + 38.0, row_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(13.5),
+                        if active {
+                            p.text
                         } else {
-                            Stroke::NONE
-                        })
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::symmetric(12, 9));
-                    let resp = row_frame
-                        .show(ui, |ui| {
-                            ui.set_width(168.0);
-                            ui.horizontal(|ui| {
-                                paint_icon(
-                                    ui,
-                                    icon,
-                                    16.0,
-                                    if active { p.accent } else { p.muted },
-                                );
-                                ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(text)
-                                        .size(13.5)
-                                        .strong()
-                                        .color(if active { p.text } else { p.muted }),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
+                            lerp_color(p.muted, p.text, hov * 0.8)
+                        },
+                    );
                     if resp.clicked() {
                         self.nav = tab;
                         if tab == NavTab::Gallery {
@@ -994,6 +1184,7 @@ impl eframe::App for PulseNativeApp {
                 };
                 let is_rec = self.telemetry.recording;
                 let is_paused = self.telemetry.paused;
+                let is_replay = self.telemetry.replay_active;
                 let elapsed = self.telemetry.elapsed_sec;
 
                 egui::Sides::new().show(
@@ -1006,27 +1197,56 @@ impl eframe::App for PulseNativeApp {
                             let badge = if is_paused {
                                 format!("PAUSED {}", format_duration(elapsed))
                             } else {
-                                format!("● REC {}", format_duration(elapsed))
+                                format!("REC {}", format_duration(elapsed))
                             };
-                            let col = if is_paused { p.warning } else { p.recording };
-                            ui.label(RichText::new(badge).font(sora_font(13.0)).color(col));
+                            paint_live_status_badge(ui, rec_state, is_replay, &badge, ui_time, p);
+                        } else if is_replay {
+                            ui.add_space(12.0);
+                            paint_live_status_badge(
+                                ui,
+                                RecordVisualState::Idle,
+                                true,
+                                "REPLAY ARMED",
+                                ui_time,
+                                p,
+                            );
                         }
                     },
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if icon_chip_button(ui, Icon::Camera, "Screenshot", p.accent, p) {
+                        let ss_tip = format!(
+                            "Capture lossless PNG screenshot ({})",
+                            self.settings.hotkeys.screenshot
+                        );
+                        if studio_icon_chip(
+                            ui,
+                            "top_ss",
+                            Icon::Camera,
+                            "Screenshot",
+                            p.accent,
+                            false,
+                            p,
+                            &ss_tip,
+                        ) {
                             self.take_screenshot_now(p);
                         }
-                        if icon_chip_button(
+                        let ov_tip = format!(
+                            "Pin or hide floating game overlay ({})",
+                            self.settings.hotkeys.toggle_overlay
+                        );
+                        if studio_icon_chip(
                             ui,
+                            "top_ov",
                             Icon::Overlay,
                             if self.overlay_pinned {
                                 "Overlay: ON"
                             } else {
                                 "Overlay"
                             },
-                            p.primary,
+                            p.accent,
+                            self.overlay_pinned,
                             p,
+                            &ov_tip,
                         ) {
                             self.overlay_pinned = !self.overlay_pinned;
                             self.overlay_flash_until = None;
@@ -1034,12 +1254,15 @@ impl eframe::App for PulseNativeApp {
                                 self.overlay_needs_reposition = true;
                             }
                         }
-                        if icon_chip_button(
+                        if studio_icon_chip(
                             ui,
+                            "top_theme",
                             if dark { Icon::Sun } else { Icon::Moon },
                             if dark { "Light" } else { "Dark" },
                             p.warning,
+                            false,
                             p,
+                            "Switch between Dark Graphite and Light studio theme",
                         ) {
                             self.settings.theme = if dark {
                                 "light".into()
@@ -1141,8 +1364,8 @@ impl eframe::App for PulseNativeApp {
 
                             ui.add_space(10.0);
 
-                            // Video / Image Viewport (exact fitted box)
-                            let media_h = (modal_h - 140.0).max(200.0);
+                            // Video / Image Viewport (exact fitted box leaving room for player + trim bar)
+                            let media_h = (modal_h - 182.0).max(180.0);
                             let media_size = Vec2::new(modal_w, media_h);
                             Frame::new()
                                 .fill(Color32::BLACK)
@@ -1176,7 +1399,8 @@ impl eframe::App for PulseNativeApp {
 
                             ui.add_space(10.0);
 
-                            // Video Player Controls Bar
+                            // Video Player Controls Bar (native Media Foundation + WASAPI audio + lossless trimmer)
+                            let mut trim_request: Option<(String, f64, f64)> = None;
                             if let Some(ref mut vp) = self.video_player {
                                 ui.horizontal(|ui| {
                                     if icon_chip_button(
@@ -1188,12 +1412,19 @@ impl eframe::App for PulseNativeApp {
                                     ) {
                                         vp.toggle_play();
                                     }
-                                    ui.add_space(6.0);
+                                    ui.add_space(4.0);
+                                    if ui
+                                        .small_button(if vp.muted { "Unmute" } else { "Mute" })
+                                        .clicked()
+                                    {
+                                        vp.toggle_mute();
+                                    }
+                                    ui.add_space(4.0);
                                     if icon_chip_button(ui, Icon::Replay, "Restart", p.muted, p) {
                                         vp.seek(0.0);
                                         vp.playing = true;
                                     }
-                                    ui.add_space(10.0);
+                                    ui.add_space(8.0);
                                     let mut pos = vp.current_sec;
                                     let slider = ui.add(
                                         egui::Slider::new(&mut pos, 0.0..=vp.duration_sec)
@@ -1213,6 +1444,51 @@ impl eframe::App for PulseNativeApp {
                                         .color(p.muted),
                                     );
                                 });
+
+                                ui.add_space(6.0);
+                                let dur = vp.duration_sec.max(0.2);
+                                self.trim_end = self.trim_end.clamp(0.2, dur);
+                                self.trim_start =
+                                    self.trim_start.clamp(0.0, (self.trim_end - 0.2).max(0.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Trim:").size(12.0).color(p.muted));
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.trim_start)
+                                            .speed(0.1)
+                                            .range(0.0..=(self.trim_end - 0.2).max(0.0))
+                                            .prefix("Start ")
+                                            .suffix("s"),
+                                    );
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.trim_end)
+                                            .speed(0.1)
+                                            .range((self.trim_start + 0.2).min(dur)..=dur)
+                                            .prefix("End ")
+                                            .suffix("s"),
+                                    );
+                                    if ui.small_button("Set In").clicked() {
+                                        self.trim_start =
+                                            vp.current_sec.min((self.trim_end - 0.2).max(0.0));
+                                    }
+                                    if ui.small_button("Set Out").clicked() {
+                                        self.trim_end =
+                                            vp.current_sec.max((self.trim_start + 0.2).min(dur));
+                                    }
+                                    if ui
+                                        .small_button(
+                                            RichText::new("Save Trimmed Copy")
+                                                .strong()
+                                                .color(p.accent),
+                                        )
+                                        .clicked()
+                                    {
+                                        trim_request = Some((
+                                            clip.path.clone(),
+                                            self.trim_start,
+                                            self.trim_end,
+                                        ));
+                                    }
+                                });
                             } else {
                                 let meta = format!(
                                     "{}{}",
@@ -1224,6 +1500,21 @@ impl eframe::App for PulseNativeApp {
                                 );
                                 ui.label(RichText::new(meta).size(12.0).color(p.muted));
                             }
+                            if let Some((path, s, e)) = trim_request {
+                                match trim_mp4_lossless(&PathBuf::from(&path), s, e) {
+                                    Ok(out) => {
+                                        self.refresh_clips();
+                                        self.push_toast(
+                                            "Clip trimmed (lossless)",
+                                            file_name_only(&out.to_string_lossy()),
+                                            p.success,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        self.push_toast("Trim failed", err.to_string(), p.recording);
+                                    }
+                                }
+                            }
                         });
                 });
 
@@ -1232,25 +1523,66 @@ impl eframe::App for PulseNativeApp {
             }
         }
 
-        // Toast Notification
+        // Animated Toast Notification with accent stripe & live progress bar
         if let Some(ref toast) = self.toast {
-            if Instant::now() < toast.expires {
+            let now = Instant::now();
+            if now < toast.expires {
+                let total = (toast.expires - toast.created).as_secs_f32().max(0.1);
+                let rem = (toast.expires - now).as_secs_f32().clamp(0.0, total);
+                let frac = rem / total;
+                let enter = ((now - toast.created).as_secs_f32() / 0.18).clamp(0.0, 1.0);
+                let slide_y = -20.0 + (1.0 - enter) * 14.0;
+
                 egui::Area::new(egui::Id::unique("pulse_toast"))
-                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -20.0))
+                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, slide_y))
+                    .order(egui::Order::Tooltip)
                     .show(&ctx, |ui| {
-                        Frame::new()
+                        let resp = Frame::new()
                             .fill(p.surface)
-                            .stroke(Stroke::new(1.5, toast.color))
+                            .stroke(Stroke::new(1.2, with_alpha(toast.color, 180)))
                             .corner_radius(CornerRadius::same(12))
                             .inner_margin(Margin::symmetric(16, 12))
+                            .shadow(egui::Shadow {
+                                offset: [0, 6],
+                                blur: 18,
+                                spread: 0,
+                                color: Color32::from_black_alpha(110),
+                            })
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&toast.title).strong().color(p.text));
+                                ui.set_min_width(220.0);
+                                ui.label(
+                                    RichText::new(&toast.title)
+                                        .font(sora_font(13.0))
+                                        .color(toast.color),
+                                );
                                 if !toast.detail.is_empty() {
+                                    ui.add_space(2.0);
                                     ui.label(
-                                        RichText::new(&toast.detail).size(12.0).color(p.muted),
+                                        RichText::new(&toast.detail).size(12.0).color(p.text),
                                     );
                                 }
-                            });
+                                ui.add_space(6.0);
+                                let (bar_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width().max(180.0), 3.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    bar_rect,
+                                    CornerRadius::same(2),
+                                    p.raised,
+                                );
+                                let fill_r = egui::Rect::from_min_size(
+                                    bar_rect.min,
+                                    Vec2::new(bar_rect.width() * frac, bar_rect.height()),
+                                );
+                                ui.painter().rect_filled(
+                                    fill_r,
+                                    CornerRadius::same(2),
+                                    toast.color,
+                                );
+                            })
+                            .response;
+                        let _ = resp;
                     });
             } else {
                 self.toast = None;
@@ -1261,153 +1593,231 @@ impl eframe::App for PulseNativeApp {
 
 impl PulseNativeApp {
     fn render_home(&mut self, ui: &mut egui::Ui, p: Palette) {
-        // 1. Hero Recording Banner (clean stacked layout: zero overlap at any window width)
-        card_frame(p).show(ui, |ui| {
+        let time = ui.input(|i| i.time);
+        let rec_state = self.record_visual_state();
+
+        // 1. Studio Recording Control Deck (Large circular Record button + live status + waveform)
+        hero_frame(p, rec_state).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} • {} FPS • {} Mbps",
-                            self.settings.codec, self.settings.fps, self.settings.bitrate_mbps
-                        ))
-                        .size(12.0)
-                        .strong()
-                        .color(p.accent),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(if self.telemetry.recording {
-                            if self.telemetry.paused {
-                                "Recording Paused"
-                            } else {
-                                "Recording Active"
-                            }
-                        } else {
-                            "Ready to Capture"
-                        })
-                        .font(sora_font(22.0))
-                        .color(p.text),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "High-FPS hardware recording, instant replay, and studio-grade audio sync.",
-                        )
-                        .size(12.5)
-                        .color(p.muted),
-                    );
-                });
-            });
-
-            ui.add_space(14.0);
-
-            // Action Buttons Row (left-aligned, wraps cleanly without ever overlapping text)
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-
-                let rec_label = if self.telemetry.recording {
-                    format!("■  Stop ({})", format_duration(self.telemetry.elapsed_sec))
+                // Left: Large Premium Circular Record Button
+                let rec_tip = if self.telemetry.recording {
+                    format!("Stop Recording ({})", self.settings.hotkeys.toggle_record)
                 } else {
-                    "●  Start Recording".into()
+                    format!("Start Recording ({})", self.settings.hotkeys.toggle_record)
                 };
-                let rec_bg = if self.telemetry.recording {
-                    Some(p.recording)
-                } else {
-                    None
-                };
-                if primary_action_button(ui, &rec_label, rec_bg, p).clicked() {
+                if circular_record_button(ui, rec_state, time, p, &rec_tip).clicked() {
                     self.toggle_record(p);
                 }
 
-                if self.telemetry.recording {
-                    let p_lbl = if self.telemetry.paused {
-                        "▶ Resume"
-                    } else {
-                        "⏸ Pause"
-                    };
-                    let p_btn = egui::Button::new(RichText::new(p_lbl).strong().color(p.warning))
-                        .min_size(Vec2::new(104.0, 42.0))
-                        .fill(p.raised)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(12));
-                    if ui.add(p_btn).clicked() {
-                        if let Ok(paused) = self.engine.toggle_pause() {
-                            self.flash_overlay(3000);
-                            self.push_toast(
-                                if paused { "Paused" } else { "Resumed" },
-                                "",
-                                p.warning,
-                            );
-                        }
-                    }
-                }
+                ui.add_space(18.0);
 
-                let replay_lbl = if self.telemetry.replay_active {
-                    format!(
-                        "⟳ Replay {}s/{}s",
-                        self.telemetry.replay_buffered_sec as u32, self.settings.replay_seconds
-                    )
-                } else {
-                    "⟳ Instant Replay: Off".into()
-                };
-                let r_btn = egui::Button::new(RichText::new(replay_lbl).strong().color(
-                    if self.telemetry.replay_active {
-                        p.accent
-                    } else {
-                        p.muted
-                    },
-                ))
-                .min_size(Vec2::new(164.0, 42.0))
-                .fill(p.raised)
-                .stroke(Stroke::new(
-                    1.0,
-                    if self.telemetry.replay_active {
-                        p.accent
-                    } else {
-                        p.border
-                    },
-                ))
-                .corner_radius(CornerRadius::same(12));
-                if ui.add(r_btn).clicked() {
-                    if self.telemetry.replay_active {
-                        self.engine.stop_replay();
-                        self.settings.replay_enabled = false;
-                        self.save_settings();
-                        self.push_toast("Instant Replay stopped", "", p.accent);
-                    } else {
-                        match self.engine.start_replay(&self.settings) {
-                            Ok(()) => {
-                                self.settings.replay_enabled = true;
-                                self.save_settings();
+                // Right: Live status badge, studio title, timer, and shadowed rounded controls
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let status_text = match rec_state {
+                            RecordVisualState::Recording => {
+                                format!("REC  {}", format_duration(self.telemetry.elapsed_sec))
+                            }
+                            RecordVisualState::Paused => {
+                                format!("PAUSED  {}", format_duration(self.telemetry.elapsed_sec))
+                            }
+                            RecordVisualState::Idle if self.telemetry.replay_active => {
+                                format!(
+                                    "REPLAY ARMED  {}s / {}s",
+                                    self.telemetry.replay_buffered_sec as u32,
+                                    self.settings.replay_seconds
+                                )
+                            }
+                            RecordVisualState::Idle => "STUDIO READY".into(),
+                        };
+                        paint_live_status_badge(
+                            ui,
+                            rec_state,
+                            self.telemetry.replay_active,
+                            &status_text,
+                            time,
+                            p,
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{} • {} FPS • {} Mbps",
+                                self.settings.resolution,
+                                self.settings.fps,
+                                self.settings.bitrate_mbps
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(p.accent),
+                        );
+                    });
+
+                    ui.add_space(6.0);
+
+                    let headline = match rec_state {
+                        RecordVisualState::Recording => "Recording in Progress",
+                        RecordVisualState::Paused => "Recording Paused",
+                        RecordVisualState::Idle => "Ready to Capture",
+                    };
+                    ui.label(RichText::new(headline).font(sora_font(23.0)).color(p.text));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} • Zero-copy GPU capture with drift-locked WASAPI audio",
+                            self.settings.codec
+                        ))
+                        .size(12.0)
+                        .color(p.muted),
+                    );
+
+                    ui.add_space(12.0);
+
+                    // Studio Action Row: Pause/Resume (Amber), Instant Replay (Cyan), Save Replay (Green), Screenshot
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+
+                        if self.telemetry.recording {
+                            let is_p = self.telemetry.paused;
+                            let p_lbl = if is_p { "Resume" } else { "Pause" };
+                            let p_ico = if is_p { Icon::Play } else { Icon::Pause };
+                            if studio_button(
+                                ui,
+                                "hero_pause",
+                                p_ico,
+                                p_lbl,
+                                p.warning,
+                                is_p,
+                                114.0,
+                                38.0,
+                                p,
+                                if is_p {
+                                    "Resume active recording"
+                                } else {
+                                    "Pause recording cleanly without A/V drift"
+                                },
+                            )
+                            .clicked()
+                                && let Ok(paused) = self.engine.toggle_pause()
+                            {
+                                self.flash_overlay(3000);
                                 self.push_toast(
-                                    "Instant Replay armed",
-                                    format!(
-                                        "Rolling {}s RAM buffer active",
-                                        self.settings.replay_seconds
-                                    ),
-                                    p.accent,
+                                    if paused { "Recording Paused" } else { "Recording Resumed" },
+                                    format_duration(self.telemetry.elapsed_sec),
+                                    p.warning,
                                 );
                             }
-                            Err(e) => {
-                                self.push_toast("Replay start failed", e.to_string(), p.recording)
+                        }
+
+                        let rep_on = self.telemetry.replay_active;
+                        let rep_lbl = if rep_on {
+                            format!(
+                                "Replay {}s/{}s",
+                                self.telemetry.replay_buffered_sec as u32,
+                                self.settings.replay_seconds
+                            )
+                        } else {
+                            "Instant Replay: Off".into()
+                        };
+                        if studio_button(
+                            ui,
+                            "hero_replay",
+                            Icon::Replay,
+                            &rep_lbl,
+                            p.accent,
+                            rep_on,
+                            162.0,
+                            38.0,
+                            p,
+                            "Toggle rolling in-memory GOP Instant Replay buffer",
+                        )
+                        .clicked()
+                        {
+                            if rep_on {
+                                self.engine.stop_replay();
+                                self.settings.replay_enabled = false;
+                                self.save_settings();
+                                self.push_toast("Instant Replay stopped", "", p.accent);
+                            } else {
+                                match self.engine.start_replay(&self.settings) {
+                                    Ok(()) => {
+                                        self.settings.replay_enabled = true;
+                                        self.save_settings();
+                                        self.push_toast(
+                                            "Instant Replay armed",
+                                            format!(
+                                                "Rolling {}s RAM buffer active",
+                                                self.settings.replay_seconds
+                                            ),
+                                            p.accent,
+                                        );
+                                    }
+                                    Err(e) => self.push_toast(
+                                        "Replay start failed",
+                                        e.to_string(),
+                                        p.recording,
+                                    ),
+                                }
                             }
                         }
-                    }
-                }
 
-                if self.telemetry.replay_active {
-                    let save_btn = egui::Button::new(
-                        RichText::new("Save Replay (Alt+F10)").strong().color(p.success),
-                    )
-                    .min_size(Vec2::new(162.0, 42.0))
-                    .fill(p.raised)
-                    .stroke(Stroke::new(1.2, p.success))
-                    .corner_radius(CornerRadius::same(12));
-                    if ui.add(save_btn).clicked() {
-                        self.save_replay_now(p);
-                    }
-                }
+                        if rep_on {
+                            let save_tip = format!(
+                                "Save buffered replay instantly to MP4 ({})",
+                                self.settings.hotkeys.save_replay
+                            );
+                            if studio_button(
+                                ui,
+                                "hero_save_replay",
+                                Icon::Folder,
+                                "Save Replay",
+                                p.success,
+                                true,
+                                134.0,
+                                38.0,
+                                p,
+                                &save_tip,
+                            )
+                            .clicked()
+                            {
+                                self.save_replay_now(p);
+                            }
+                        }
+
+                        let shot_tip = format!(
+                            "Capture lossless PNG screenshot ({})",
+                            self.settings.hotkeys.screenshot
+                        );
+                        if studio_button(
+                            ui,
+                            "hero_shot",
+                            Icon::Camera,
+                            "Screenshot",
+                            p.accent,
+                            false,
+                            126.0,
+                            38.0,
+                            p,
+                            &shot_tip,
+                        )
+                        .clicked()
+                        {
+                            self.take_screenshot_now(p);
+                        }
+                    });
+                });
             });
+
+            ui.add_space(16.0);
+
+            // Live Real-Time WASAPI Audio Waveform Meter (32 GPU-painted bars, zero allocations)
+            paint_audio_waveform(
+                ui,
+                &self.audio_wave_bars,
+                rec_state,
+                self.telemetry.replay_active,
+                time,
+                p,
+            );
         });
 
         ui.add_space(16.0);
@@ -1446,6 +1856,7 @@ impl PulseNativeApp {
                                 self.refresh_sources();
                             }
                             self.save_settings();
+                            self.restart_replay_if_active(p);
                         }
                     }
                 });
@@ -1474,6 +1885,7 @@ impl PulseNativeApp {
                         });
                     if saved {
                         self.save_settings();
+                        self.restart_replay_if_active(p);
                     }
                 } else if self.settings.capture_mode == "window" {
                     let sel_title = self
@@ -1498,6 +1910,7 @@ impl PulseNativeApp {
                         });
                     if saved {
                         self.save_settings();
+                        self.restart_replay_if_active(p);
                     }
                 } else {
                     ui.label(
@@ -1518,10 +1931,9 @@ impl PulseNativeApp {
                             .color(p.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("📂 Open Folder").clicked() {
-                            if let Ok(dir) = self.settings.ensure_replay_dir() {
-                                let _ = Command::new("explorer").arg(dir).spawn();
-                            }
+                        if icon_chip_button(ui, Icon::Folder, "Open Folder", p.warning, p) {
+                            let res = self.settings.ensure_replay_dir();
+                            self.open_folder_or_toast(res, p);
                         }
                     });
                 });
@@ -1534,13 +1946,13 @@ impl PulseNativeApp {
                     if resp.changed() {
                         self.save_settings();
                     }
-                    if ui.button("Browse...").clicked() {
-                        if let Some(dir) =
+                    if ui.button("Browse...").clicked()
+                        && let Some(dir) =
                             settings::pick_folder_dialog("Select Instant Replay Folder")
-                        {
-                            self.settings.replay_output_dir = dir;
-                            self.save_settings();
-                        }
+                    {
+                        self.settings.replay_output_dir = dir;
+                        self.save_settings();
+                        self.refresh_clips();
                     }
                 });
                 ui.add_space(8.0);
@@ -1552,6 +1964,9 @@ impl PulseNativeApp {
                 );
                 if slider.changed() {
                     self.save_settings();
+                }
+                if slider.drag_stopped() {
+                    self.restart_replay_if_active(p);
                 }
             });
         });
@@ -1619,10 +2034,9 @@ impl PulseNativeApp {
                     self.refresh_clips();
                     self.nav = NavTab::Gallery;
                 }
-                if ui.button("📂 Open Folder").clicked() {
-                    if let Ok(dir) = self.settings.ensure_output_dir() {
-                        let _ = Command::new("explorer").arg(dir).spawn();
-                    }
+                if icon_chip_button(ui, Icon::Folder, "Open Folder", p.warning, p) {
+                    let res = self.settings.ensure_output_dir();
+                    self.open_folder_or_toast(res, p);
                 }
             });
         });
@@ -1726,13 +2140,12 @@ impl PulseNativeApp {
                 ui.selectable_value(&mut self.gallery_filter, f, lbl);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("↻ Refresh").clicked() {
+                if ui.button("Refresh").clicked() {
                     self.refresh_clips();
                 }
-                if ui.button("📂 Open Folder").clicked() {
-                    if let Ok(dir) = self.settings.ensure_output_dir() {
-                        let _ = Command::new("explorer").arg(dir).spawn();
-                    }
+                if icon_chip_button(ui, Icon::Folder, "Open Folder", p.warning, p) {
+                    let res = self.settings.ensure_output_dir();
+                    self.open_folder_or_toast(res, p);
                 }
             });
         });
@@ -1843,19 +2256,35 @@ impl PulseNativeApp {
                                 open_with_explorer(&clip.path);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .small_button(RichText::new("🗑").color(p.recording))
-                                    .clicked()
-                                {
-                                    delete_target = Some(clip.path.clone());
-                                }
-                                if ui.small_button("✏").clicked() {
-                                    self.renaming_path = Some(clip.path.clone());
-                                    self.rename_buf = clip
-                                        .name
-                                        .rsplit_once('.')
-                                        .map(|(s, _)| s.to_string())
-                                        .unwrap_or_else(|| clip.name.clone());
+                                let confirming =
+                                    self.confirm_delete_path.as_deref() == Some(clip.path.as_str());
+                                if confirming {
+                                    if ui
+                                        .small_button(RichText::new("Confirm?").strong().color(p.recording))
+                                        .clicked()
+                                    {
+                                        delete_target = Some(clip.path.clone());
+                                        self.confirm_delete_path = None;
+                                    }
+                                    if ui.small_button("Cancel").clicked() {
+                                        self.confirm_delete_path = None;
+                                    }
+                                } else {
+                                    if ui
+                                        .small_button(RichText::new("Delete").color(p.recording))
+                                        .clicked()
+                                    {
+                                        self.confirm_delete_path = Some(clip.path.clone());
+                                    }
+                                    if ui.small_button("Rename").clicked() {
+                                        self.confirm_delete_path = None;
+                                        self.renaming_path = Some(clip.path.clone());
+                                        self.rename_buf = clip
+                                            .name
+                                            .rsplit_once('.')
+                                            .map(|(s, _)| s.to_string())
+                                            .unwrap_or_else(|| clip.name.clone());
+                                    }
                                 }
                             });
                         });
@@ -1876,6 +2305,13 @@ impl PulseNativeApp {
             }
         }
         if let Some(del_p) = delete_target {
+            if self
+                .preview_clip
+                .as_ref()
+                .is_some_and(|c| c.path == del_p)
+            {
+                self.close_preview();
+            }
             match gallery::delete_clip(&PathBuf::from(&del_p)) {
                 Ok(()) => {
                     self.thumbs.remove(&del_p);
@@ -1963,9 +2399,30 @@ impl PulseNativeApp {
         card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut changed = false;
+            let mut video_changed = false;
             let mut hotkeys_changed = false;
             match self.settings_tab {
                 SettingsTab::Video => {
+                    ui.horizontal(|ui| {
+                        ui.label("Resolution:");
+                        for res in ["Native", "1080p", "720p"] {
+                            if ui
+                                .selectable_value(&mut self.settings.resolution, res.into(), res)
+                                .clicked()
+                            {
+                                changed = true;
+                                video_changed = true;
+                            }
+                        }
+                    });
+                    ui.label(
+                        RichText::new(
+                            "1080p / 720p uses zero-copy D3D11 GPU hardware scaling (host_bytes = 0).",
+                        )
+                        .size(11.5)
+                        .color(p.muted),
+                    );
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.label("Frame Rate:");
                         for fps in [30u32, 60, 120] {
@@ -1974,50 +2431,136 @@ impl PulseNativeApp {
                                 .clicked()
                             {
                                 changed = true;
+                                video_changed = true;
                             }
                         }
                     });
                     ui.add_space(10.0);
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.settings.bitrate_mbps, 4..=60)
-                                .step_by(2.0)
-                                .suffix(" Mbps")
-                                .text("Video Bitrate"),
-                        )
-                        .changed();
+                    let br_resp = ui.add(
+                        egui::Slider::new(&mut self.settings.bitrate_mbps, 4..=60)
+                            .step_by(2.0)
+                            .suffix(" Mbps")
+                            .text("Video Bitrate"),
+                    );
+                    if br_resp.changed() {
+                        changed = true;
+                    }
+                    if br_resp.drag_stopped() {
+                        video_changed = true;
+                    }
                     ui.add_space(10.0);
-                    egui::ComboBox::from_label("Encoder Codec")
-                        .selected_text(&self.settings.codec)
-                        .show_ui(ui, |ui| {
-                            for c in ["H.264 (NVENC)", "HEVC (NVENC)", "AV1 (NVENC)"] {
-                                if ui
-                                    .selectable_value(&mut self.settings.codec, c.into(), c)
-                                    .clicked()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
+                    #[cfg(windows)]
+                    let active_engine = if self.gpu.nvenc_available {
+                        "H.264 (NVIDIA NVENC Zero-Copy)"
+                    } else {
+                        "H.264 (Hardware AMF/QSV / Software Auto)"
+                    };
+                    #[cfg(target_os = "macos")]
+                    let active_engine = "H.264 (Apple VideoToolbox Hardware)";
+                    #[cfg(all(not(windows), not(target_os = "macos")))]
+                    let active_engine = "H.264 (Linux x264 / Hardware Auto)";
+                    self.settings.codec = active_engine.into();
+                    ui.horizontal(|ui| {
+                        ui.label("Active Video Encoder:");
+                        ui.label(RichText::new(active_engine).strong().color(p.accent));
+                    });
                 }
                 SettingsTab::Audio => {
-                    changed |= ui
-                        .checkbox(
-                            &mut self.settings.audio_loopback,
-                            "System Audio (WASAPI Loopback — 48 kHz stereo AAC)",
-                        )
-                        .changed();
-                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.audio_loopback,
+                                "System Audio (WASAPI Loopback — 48 kHz stereo AAC)",
+                            )
+                            .changed();
+                        if ui.small_button("↻ Refresh Devices").clicked() {
+                            self.output_audio_devices = enumerate_audio_devices(false);
+                            self.mic_audio_devices = enumerate_audio_devices(true);
+                        }
+                    });
+                    if self.settings.audio_loopback {
+                        let sel_name = self
+                            .settings
+                            .output_audio_device_id
+                            .as_deref()
+                            .and_then(|id| {
+                                self.output_audio_devices
+                                    .iter()
+                                    .find(|d| d.id == id)
+                                    .map(|d| d.name.as_str())
+                            })
+                            .unwrap_or("Windows Default Output");
+                        egui::ComboBox::from_id_salt("out_audio_dev")
+                            .width(380.0)
+                            .selected_text(sel_name)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.settings.output_audio_device_id.is_none(),
+                                        "Windows Default Output",
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings.output_audio_device_id = None;
+                                    changed = true;
+                                }
+                                for dev in &self.output_audio_devices {
+                                    let active = self.settings.output_audio_device_id.as_deref()
+                                        == Some(dev.id.as_str());
+                                    if ui.selectable_label(active, &dev.name).clicked() {
+                                        self.settings.output_audio_device_id = Some(dev.id.clone());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    }
+                    ui.add_space(12.0);
                     changed |= ui
                         .checkbox(
                             &mut self.settings.audio_mic,
-                            "Microphone Input (mix default mic)",
+                            "Microphone Input (mix into recording)",
                         )
                         .changed();
+                    if self.settings.audio_mic {
+                        let sel_mic = self
+                            .settings
+                            .mic_audio_device_id
+                            .as_deref()
+                            .and_then(|id| {
+                                self.mic_audio_devices
+                                    .iter()
+                                    .find(|d| d.id == id)
+                                    .map(|d| d.name.as_str())
+                            })
+                            .unwrap_or("Windows Default Microphone");
+                        egui::ComboBox::from_id_salt("mic_audio_dev")
+                            .width(380.0)
+                            .selected_text(sel_mic)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.settings.mic_audio_device_id.is_none(),
+                                        "Windows Default Microphone",
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings.mic_audio_device_id = None;
+                                    changed = true;
+                                }
+                                for dev in &self.mic_audio_devices {
+                                    let active = self.settings.mic_audio_device_id.as_deref()
+                                        == Some(dev.id.as_str());
+                                    if ui.selectable_label(active, &dev.name).clicked() {
+                                        self.settings.mic_audio_device_id = Some(dev.id.clone());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    }
                 }
                 SettingsTab::Hotkeys => {
                     ui.label(
-                        RichText::new("Active Win32 global hotkeys (work system-wide & in-game):")
+                        RichText::new("Active Win32 global hotkeys (click Apply after editing):")
                             .size(12.5)
                             .color(p.muted),
                     );
@@ -2030,10 +2573,7 @@ impl PulseNativeApp {
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(format!("{lbl:24}"));
-                            if ui.text_edit_singleline(field).changed() {
-                                changed = true;
-                                hotkeys_changed = true;
-                            }
+                            ui.text_edit_singleline(field);
                         });
                     }
                     ui.add_space(8.0);
@@ -2051,14 +2591,13 @@ impl PulseNativeApp {
                                     .desired_width(420.0),
                             )
                             .changed();
-                        if ui.button("Browse...").clicked() {
-                            if let Some(dir) =
+                        if ui.button("Browse...").clicked()
+                            && let Some(dir) =
                                 settings::pick_folder_dialog("Select Recordings Output Folder")
-                            {
-                                self.settings.output_dir = dir;
-                                changed = true;
-                                self.refresh_clips();
-                            }
+                        {
+                            self.settings.output_dir = dir;
+                            changed = true;
+                            self.refresh_clips();
                         }
                     });
                     ui.add_space(12.0);
@@ -2070,25 +2609,28 @@ impl PulseNativeApp {
                                     .desired_width(420.0),
                             )
                             .changed();
-                        if ui.button("Browse...").clicked() {
-                            if let Some(dir) =
+                        if ui.button("Browse...").clicked()
+                            && let Some(dir) =
                                 settings::pick_folder_dialog("Select Instant Replay Folder")
-                            {
-                                self.settings.replay_output_dir = dir;
-                                changed = true;
-                                self.refresh_clips();
-                            }
+                        {
+                            self.settings.replay_output_dir = dir;
+                            changed = true;
+                            self.refresh_clips();
                         }
                     });
                     ui.add_space(12.0);
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.settings.replay_seconds, 30..=1200)
-                                .step_by(30.0)
-                                .suffix("s")
-                                .text("Instant Replay Duration"),
-                        )
-                        .changed();
+                    let dur_slider = ui.add(
+                        egui::Slider::new(&mut self.settings.replay_seconds, 30..=1200)
+                            .step_by(30.0)
+                            .suffix("s")
+                            .text("Instant Replay Duration"),
+                    );
+                    if dur_slider.changed() {
+                        changed = true;
+                    }
+                    if dur_slider.drag_stopped() {
+                        self.restart_replay_if_active(p);
+                    }
                     ui.add_space(14.0);
                     if ui.button("Run First-Run Setup Wizard").clicked() {
                         self.test_rec_result = None;
@@ -2121,10 +2663,107 @@ impl PulseNativeApp {
             if changed {
                 self.save_settings();
             }
-            if hotkeys_changed {
-                self.restart_hotkeys();
-                self.push_toast("Global hotkeys updated", "Active system-wide", p.success);
+            if video_changed {
+                self.restart_replay_if_active(p);
             }
+            if hotkeys_changed {
+                let hk = &self.settings.hotkeys;
+                let invalid = [
+                    ("Record", hk.toggle_record.as_str()),
+                    ("Save Replay", hk.save_replay.as_str()),
+                    ("Screenshot", hk.screenshot.as_str()),
+                    ("Overlay", hk.toggle_overlay.as_str()),
+                ]
+                .into_iter()
+                .find(|(_, v)| !is_valid_hotkey(v));
+                if let Some((name, bad)) = invalid {
+                    self.push_toast(
+                        "Invalid hotkey",
+                        format!("{name} hotkey '{bad}' is not recognized (e.g. Alt+F9)"),
+                        p.recording,
+                    );
+                } else {
+                    self.restart_hotkeys();
+                    self.push_toast("Global hotkeys updated", "Active system-wide", p.success);
+                }
+            }
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if studio_button(
+                    ui,
+                    "settings_save",
+                    Icon::Folder,
+                    "Save Settings",
+                    p.success,
+                    false,
+                    136.0,
+                    34.0,
+                    p,
+                    "Validate and persist all settings to disk",
+                )
+                .clicked()
+                {
+                    self.settings = self.settings.clone().sanitized();
+                    match self.settings.save() {
+                        Ok(()) => self.push_toast(
+                            "Settings saved",
+                            AppSettings::config_path().to_string_lossy().into_owned(),
+                            p.success,
+                        ),
+                        Err(e) => self.push_toast("Save failed", e.to_string(), p.recording),
+                    }
+                }
+
+                ui.add_space(8.0);
+                if self.confirm_reset_settings {
+                    if studio_button(
+                        ui,
+                        "settings_reset_confirm",
+                        Icon::Refresh,
+                        "Confirm Reset?",
+                        p.recording,
+                        true,
+                        142.0,
+                        34.0,
+                        p,
+                        "Restore all settings to factory defaults",
+                    )
+                    .clicked()
+                    {
+                        self.confirm_reset_settings = false;
+                        self.settings = AppSettings {
+                            first_run_complete: true,
+                            ..Default::default()
+                        };
+                        self.save_settings();
+                        self.restart_hotkeys();
+                        self.restart_replay_if_active(p);
+                        self.refresh_clips();
+                        self.push_toast("Settings reset", "Restored default settings", p.accent);
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        self.confirm_reset_settings = false;
+                    }
+                } else if studio_button(
+                    ui,
+                    "settings_reset",
+                    Icon::Refresh,
+                    "Reset to Defaults",
+                    p.warning,
+                    false,
+                    150.0,
+                    34.0,
+                    p,
+                    "Restore default Video, Audio, Hotkey, Storage, and Overlay settings",
+                )
+                .clicked()
+                {
+                    self.confirm_reset_settings = true;
+                }
+            });
         });
     }
 }
@@ -2149,47 +2788,22 @@ fn compute_overlay_corner(corner: &str, size: Vec2, ppp: f32) -> Option<Pos2> {
 }
 
 fn load_clip_thumbnail(path: &str, kind: &str) -> Option<ThumbResult> {
-    let img = if kind == "screenshot" {
-        image::open(path).ok()?.thumbnail(480, 270).into_rgba8()
-    } else {
-        // Extract first frame to a cached JPEG in %TEMP%\PulseCaptureThumbs using ffmpeg if installed.
-        let cache_dir = std::env::temp_dir().join("PulseCaptureThumbs");
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let safe_name: String = path
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let thumb_path = cache_dir.join(format!("{safe_name}.jpg"));
-        if !thumb_path.exists() {
-            let status = Command::new("ffmpeg")
-                .creation_flags(0x0800_0000)
-                .args([
-                    "-y",
-                    "-loglevel",
-                    "quiet",
-                    "-ss",
-                    "0.2",
-                    "-i",
-                    path,
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=480:-1",
-                ])
-                .arg(&thumb_path)
-                .status()
-                .ok()?;
-            if !status.success() {
-                return None;
-            }
-        }
-        image::open(&thumb_path).ok()?.into_rgba8()
-    };
+    if kind == "screenshot" {
+        let img = image::open(path).ok()?.thumbnail(480, 270).into_rgba8();
+        return Some(ThumbResult {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            rgba: img.into_raw(),
+            clip_path: path.to_string(),
+        });
+    }
 
+    // 100% Native Windows Media Foundation thumbnail decoder (zero external ffmpeg required).
+    let (width, height, rgba) = extract_mp4_thumbnail_native(path, 480)?;
     Some(ThumbResult {
-        width: img.width() as usize,
-        height: img.height() as usize,
-        rgba: img.into_raw(),
+        width,
+        height,
+        rgba,
         clip_path: path.to_string(),
     })
 }
@@ -2245,8 +2859,23 @@ fn scan_clips(settings: &AppSettings) -> Vec<ClipItem> {
     gallery::list_clips_in_dirs(&[out.as_path(), rep.as_path()]).unwrap_or_default()
 }
 
+fn open_path_in_os(path: &str) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer").arg(path).spawn()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(path).spawn()
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(path).spawn()
+    }
+}
+
 fn open_with_explorer(path: &str) {
-    let _ = Command::new("explorer").arg(path).spawn();
+    let _ = open_path_in_os(path);
 }
 
 fn file_name_only(path: &str) -> String {
@@ -2296,6 +2925,24 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("Pulse Capture {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Pulse Capture {} — Pure Rust Cross-Platform Game & Screen Recorder",
+                    env!("CARGO_PKG_VERSION")
+                );
+                println!("Usage: PulseCapture [--help | --version]");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

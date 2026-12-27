@@ -5,7 +5,10 @@ use std::path::Path;
 use serde::Serialize;
 use sysinfo::{Disks, System};
 
-use crate::d3d11::{D3d11Context, GpuVendor};
+#[cfg(windows)]
+use crate::d3d11::D3d11Context;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use crate::d3d11::GpuVendor;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +60,7 @@ impl TelemetryCollector {
         self.gpu.clone()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sample(
         &mut self,
         output_dir: &str,
@@ -113,11 +117,16 @@ impl Default for TelemetryCollector {
     }
 }
 
+#[cfg(windows)]
 pub fn detect_gpu() -> GpuStatus {
     match D3d11Context::create_best() {
         Ok(ctx) => {
+            #[cfg(target_arch = "x86_64")]
             let nvenc_ok =
                 ctx.adapter_info.vendor == GpuVendor::Nvidia && ctx.to_nvenc_device().is_ok();
+            #[cfg(not(target_arch = "x86_64"))]
+            let nvenc_ok = false;
+
             GpuStatus {
                 name: ctx.adapter_info.name,
                 vram_mb: ctx.adapter_info.dedicated_vram_mb,
@@ -131,6 +140,53 @@ pub fn detect_gpu() -> GpuStatus {
             nvenc_available: false,
             zero_copy_ready: false,
         },
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn detect_gpu() -> GpuStatus {
+    let name = std::process::Command::new("system_profiler")
+        .args(["SPDisplaysDataType"])
+        .output()
+        .ok()
+        .and_then(|out| {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            txt.lines()
+                .find(|l| l.trim_start().starts_with("Chipset Model:"))
+                .and_then(|l| l.split(':').nth(1))
+                .map(|s| s.trim().to_string())
+        })
+        .unwrap_or_else(|| "Apple VideoToolbox GPU".into());
+    GpuStatus {
+        name,
+        vram_mb: 0,
+        nvenc_available: false,
+        zero_copy_ready: true,
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn detect_gpu() -> GpuStatus {
+    let name = std::process::Command::new("lspci")
+        .output()
+        .ok()
+        .and_then(|out| {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            txt.lines()
+                .find(|l| {
+                    l.contains("VGA compatible controller")
+                        || l.contains("3D controller")
+                        || l.contains("Display controller")
+                })
+                .and_then(|l| l.split(':').nth(2))
+                .map(|s| s.trim().to_string())
+        })
+        .unwrap_or_else(|| "Linux Display Graphics".into());
+    GpuStatus {
+        name,
+        vram_mb: 0,
+        nvenc_available: false,
+        zero_copy_ready: false,
     }
 }
 

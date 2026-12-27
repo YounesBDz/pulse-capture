@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3"
 
 [dependencies]
@@ -16,5 +16,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 pulse-capture-core = { path = "../../crates/pulse-capture-core" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 tray-icon = "0.27"
 windows.workspace = true

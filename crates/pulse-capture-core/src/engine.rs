@@ -21,7 +21,7 @@ use crate::audio::aac::{AAC_BITRATE_BPS, MfAacEncoder};
 use crate::audio::wasapi::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, WasapiSource};
 use crate::capture::WgcCaptureSession;
 use crate::clock::MasterClock;
-use crate::d3d11::D3d11Context;
+use crate::d3d11::{D3d11Context, GpuTextureScaler, resolve_target_dimensions};
 use crate::encoder::{UniversalVideoEncoder, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 use crate::muxer::PulseMp4Muxer;
@@ -67,6 +67,8 @@ pub struct LiveCounters {
     pub replay_active: AtomicBool,
     pub replay_buffered_tenths: AtomicU64,
     pub paused: AtomicBool,
+    /// Real-time WASAPI audio RMS/peak level scaled `0..=1000` (zero allocations).
+    pub audio_level_permille: AtomicU64,
 }
 
 impl Default for LiveCounters {
@@ -77,14 +79,16 @@ impl Default for LiveCounters {
             replay_active: AtomicBool::new(false),
             replay_buffered_tenths: AtomicU64::new(0),
             paused: AtomicBool::new(false),
+            audio_level_permille: AtomicU64::new(0),
         }
     }
 }
 
-/// High-level recording engine owned by the Tauri desktop backend.
+/// High-level recording engine driving live WGC + GPU encoding + WASAPI/AAC capture.
 pub struct RecordingEngine {
     active: Mutex<Option<ActiveSession>>,
     replay: Mutex<Option<ActiveReplay>>,
+    resume_replay_after_rec: Mutex<Option<AppSettings>>,
     pub counters: Arc<LiveCounters>,
 }
 
@@ -93,6 +97,7 @@ impl RecordingEngine {
         Self {
             active: Mutex::new(None),
             replay: Mutex::new(None),
+            resume_replay_after_rec: Mutex::new(None),
             counters: Arc::new(LiveCounters::default()),
         }
     }
@@ -130,6 +135,11 @@ impl RecordingEngine {
 
     pub fn live_fps(&self) -> f32 {
         self.counters.fps_tenths.load(Ordering::Relaxed) as f32 / 10.0
+    }
+
+    /// Returns the latest live WASAPI audio level in `0.0..=1.0`.
+    pub fn audio_level(&self) -> f32 {
+        (self.counters.audio_level_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
     }
 
     pub fn is_replay_active(&self) -> bool {
@@ -236,7 +246,17 @@ impl RecordingEngine {
     }
 
     /// Starts a live zero-copy NVENC recording into `settings.output_dir`.
+    /// Automatically pauses Instant Replay during manual recording to prevent double encoder load
+    /// and resumes Instant Replay cleanly when recording stops.
     pub fn start_recording(&self, settings: &AppSettings) -> Result<String> {
+        // Hand off Instant Replay cleanly if armed so we never run duplicate WGC/NVENC sessions.
+        if self.is_replay_active() {
+            self.stop_replay();
+            if let Ok(mut g) = self.resume_replay_after_rec.lock() {
+                *g = Some(settings.clone());
+            }
+        }
+
         let mut guard = self
             .active
             .lock()
@@ -317,8 +337,22 @@ impl RecordingEngine {
 
         self.counters.fps_tenths.store(0, Ordering::Relaxed);
         self.counters.paused.store(false, Ordering::Relaxed);
+        self.counters
+            .audio_level_permille
+            .store(0, Ordering::Relaxed);
 
         let (path, report) = joined?;
+
+        // Automatically re-arm Instant Replay if it was active before manual recording started.
+        let replay_to_resume = self
+            .resume_replay_after_rec
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(replay_cfg) = replay_to_resume {
+            let _ = self.start_replay(&replay_cfg);
+        }
+
         Ok(RecordingFinishInfo {
             output_path: path.to_string_lossy().into_owned(),
             duration_sec: report.duration_sec,
@@ -391,11 +425,39 @@ fn run_recording_inner(
     let init = (|| -> Result<_> {
         let d3d = D3d11Context::create_best()?;
         let capture = start_capture_for_settings(&d3d, &settings)?;
+        let fps = settings.fps.max(15);
+        let (enc_w, enc_h) =
+            resolve_target_dimensions(capture.width, capture.height, &settings.resolution);
+        let scaler = if enc_w != capture.width || enc_h != capture.height {
+            match GpuTextureScaler::new(&d3d, capture.width, capture.height, enc_w, enc_h, fps) {
+                Ok(s) => {
+                    info!(
+                        src_w = capture.width,
+                        src_h = capture.height,
+                        dst_w = enc_w,
+                        dst_h = enc_h,
+                        "Enabled zero-copy D3D11 GPU resolution downscaler"
+                    );
+                    Some(s)
+                }
+                Err(e) => {
+                    warn!(error = %e, "GPU scaler unavailable; encoding at native resolution");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (out_w, out_h) = if scaler.is_some() {
+            (enc_w, enc_h)
+        } else {
+            (capture.width, capture.height)
+        };
 
         let enc_cfg = VideoEncoderConfig {
-            width: capture.width,
-            height: capture.height,
-            fps: settings.fps.max(15),
+            width: out_w,
+            height: out_h,
+            fps,
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
         };
@@ -404,7 +466,10 @@ fn run_recording_inner(
 
         let enable_audio = settings.audio_loopback || settings.audio_mic;
         let loopback = if settings.audio_loopback {
-            match WasapiCapture::start(WasapiSource::SystemLoopback) {
+            match WasapiCapture::start_with_device(
+                WasapiSource::SystemLoopback,
+                settings.output_audio_device_id.clone(),
+            ) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     warn!(error = %e, "WASAPI loopback unavailable");
@@ -415,7 +480,10 @@ fn run_recording_inner(
             None
         };
         let mic = if settings.audio_mic {
-            match WasapiCapture::start(WasapiSource::Microphone) {
+            match WasapiCapture::start_with_device(
+                WasapiSource::Microphone,
+                settings.mic_audio_device_id.clone(),
+            ) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     warn!(error = %e, "WASAPI mic unavailable");
@@ -437,18 +505,18 @@ fn run_recording_inner(
 
         let muxer = PulseMp4Muxer::create(
             &output_path,
-            capture.width as u16,
-            capture.height as u16,
-            settings.fps.max(15),
+            out_w as u16,
+            out_h as u16,
+            fps,
             &sps_pps,
             enable_audio,
         )?;
 
-        Ok((capture, video_encoder, loopback, mic, aac_encoder, muxer))
+        Ok((capture, scaler, video_encoder, loopback, mic, aac_encoder, muxer))
     })();
 
-    let (capture, mut video_encoder, mut loopback, mut mic, mut aac_encoder, mut muxer) = match init
-    {
+    let (capture, scaler, mut video_encoder, mut loopback, mut mic, mut aac_encoder, mut muxer) =
+        match init {
         Ok(v) => {
             let _ = ready_tx.send(Ok(()));
             v
@@ -496,7 +564,11 @@ fn run_recording_inner(
     }
     let _timer_guard = TimerPeriodGuard;
 
-    for pkt in video_encoder.encode_texture(&first_frame.texture, 0, true)? {
+    let first_tex = match scaler {
+        Some(ref s) => s.scale(&first_frame.texture)?,
+        None => &first_frame.texture,
+    };
+    for pkt in video_encoder.encode_texture(first_tex, 0, true)? {
         sync_mon.record_video(pkt.pts_90k);
         muxer.write_video(pkt)?;
     }
@@ -529,6 +601,7 @@ fn run_recording_inner(
                 while m.chunks().try_recv().is_ok() {}
             }
             counters.fps_tenths.store(0, Ordering::Relaxed);
+            counters.audio_level_permille.store(0, Ordering::Relaxed);
             thread::sleep(Duration::from_millis(10));
             continue;
         } else if let Some(p_start) = pause_started_hns.take() {
@@ -541,14 +614,29 @@ fn run_recording_inner(
         }
 
         // 2. Drain WASAPI loopback & mic chunks into the drift-locked mixer.
+        let mut peak_permille = 0u64;
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
                 mixer.push_loopback(chunk);
             }
         }
         if let Some(ref m) = mic {
             while let Ok(chunk) = m.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
                 mixer.push_mic(chunk);
+            }
+        }
+        if peak_permille > 0 {
+            counters
+                .audio_level_permille
+                .store(peak_permille, Ordering::Relaxed);
+        } else {
+            let prev = counters.audio_level_permille.load(Ordering::Relaxed);
+            if prev > 0 {
+                counters
+                    .audio_level_permille
+                    .store(prev.saturating_mul(85) / 100, Ordering::Relaxed);
             }
         }
 
@@ -556,7 +644,11 @@ fn run_recording_inner(
         let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
         if now_hns >= next_frame_hns {
             let pts_90k = MasterClock::hns_to_90k(now_hns);
-            for pkt in video_encoder.encode_texture(&last_texture, pts_90k, false)? {
+            let enc_tex = match scaler {
+                Some(ref s) => s.scale(&last_texture)?,
+                None => &last_texture,
+            };
+            for pkt in video_encoder.encode_texture(enc_tex, pts_90k, false)? {
                 sync_mon.record_video(pkt.pts_90k);
                 muxer.write_video(pkt)?;
                 fps_window_frames += 1;
@@ -606,7 +698,10 @@ fn run_recording_inner(
         }
     }
 
-    let end_hns = clock.elapsed_hns();
+    if let Some(p_start) = pause_started_hns.take() {
+        paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
+    }
+    let end_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
     capture.stop();
     if let Some(ref mut lb) = loopback {
         lb.stop();
@@ -667,9 +762,21 @@ fn run_replay_inner(
         let d3d = D3d11Context::create_best()?;
         let capture = start_capture_for_settings(&d3d, &settings)?;
         let fps = settings.fps.max(15);
+        let (enc_w, enc_h) =
+            resolve_target_dimensions(capture.width, capture.height, &settings.resolution);
+        let scaler = if enc_w != capture.width || enc_h != capture.height {
+            GpuTextureScaler::new(&d3d, capture.width, capture.height, enc_w, enc_h, fps).ok()
+        } else {
+            None
+        };
+        let (out_w, out_h) = if scaler.is_some() {
+            (enc_w, enc_h)
+        } else {
+            (capture.width, capture.height)
+        };
         let enc_cfg = VideoEncoderConfig {
-            width: capture.width,
-            height: capture.height,
+            width: out_w,
+            height: out_h,
             fps,
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
@@ -679,12 +786,20 @@ fn run_replay_inner(
 
         let enable_audio = settings.audio_loopback || settings.audio_mic;
         let loopback = if settings.audio_loopback {
-            WasapiCapture::start(WasapiSource::SystemLoopback).ok()
+            WasapiCapture::start_with_device(
+                WasapiSource::SystemLoopback,
+                settings.output_audio_device_id.clone(),
+            )
+            .ok()
         } else {
             None
         };
         let mic = if settings.audio_mic {
-            WasapiCapture::start(WasapiSource::Microphone).ok()
+            WasapiCapture::start_with_device(
+                WasapiSource::Microphone,
+                settings.mic_audio_device_id.clone(),
+            )
+            .ok()
         } else {
             None
         };
@@ -696,21 +811,22 @@ fn run_replay_inner(
 
         let ring = Arc::new(Mutex::new(ReplayRingBuffer::new(
             settings.replay_seconds,
-            capture.width as u16,
-            capture.height as u16,
+            out_w as u16,
+            out_h as u16,
             fps,
             sps_pps,
             aac_encoder.is_some(),
         )));
 
-        Ok((capture, video_encoder, loopback, mic, aac_encoder, ring))
+        Ok((capture, scaler, video_encoder, loopback, mic, aac_encoder, ring))
     })();
 
-    let (capture, mut video_encoder, mut loopback, mut mic, mut aac_encoder, ring) = match init {
-        Ok(v) => {
-            let _ = ready_tx.send(Ok(Arc::clone(&v.5)));
-            v
-        }
+    let (capture, scaler, mut video_encoder, mut loopback, mut mic, mut aac_encoder, ring) =
+        match init {
+            Ok(v) => {
+                let _ = ready_tx.send(Ok(Arc::clone(&v.6)));
+                v
+            }
         Err(e) => {
             let _ = ready_tx.send(Err(CaptureError::Pipeline(e.to_string())));
             return Err(e);
@@ -747,7 +863,11 @@ fn run_replay_inner(
     }
     let _tg = TimerGuard;
 
-    if let Ok(pkts) = video_encoder.encode_texture(&first_frame.texture, 0, true)
+    let first_tex = match scaler {
+        Some(ref s) => s.scale(&first_frame.texture).unwrap_or(&first_frame.texture),
+        None => &first_frame.texture,
+    };
+    if let Ok(pkts) = video_encoder.encode_texture(first_tex, 0, true)
         && let Ok(mut rg) = ring.lock()
     {
         for p in pkts {
@@ -768,21 +888,40 @@ fn run_replay_inner(
         while let Ok(frame) = capture.frames().try_recv() {
             last_texture = frame.texture;
         }
+        let mut peak_permille = 0u64;
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
                 mixer.push_loopback(chunk);
             }
         }
         if let Some(ref m) = mic {
             while let Ok(chunk) = m.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
                 mixer.push_mic(chunk);
+            }
+        }
+        if peak_permille > 0 {
+            counters
+                .audio_level_permille
+                .store(peak_permille, Ordering::Relaxed);
+        } else {
+            let prev = counters.audio_level_permille.load(Ordering::Relaxed);
+            if prev > 0 {
+                counters
+                    .audio_level_permille
+                    .store(prev.saturating_mul(85) / 100, Ordering::Relaxed);
             }
         }
 
         let now_hns = clock.elapsed_hns();
         if now_hns >= next_frame_hns {
             let pts_90k = MasterClock::hns_to_90k(now_hns);
-            if let Ok(pkts) = video_encoder.encode_texture(&last_texture, pts_90k, false)
+            let enc_tex = match scaler {
+                Some(ref s) => s.scale(&last_texture).unwrap_or(&last_texture),
+                None => &last_texture,
+            };
+            if let Ok(pkts) = video_encoder.encode_texture(enc_tex, pts_90k, false)
                 && let Ok(mut rg) = ring.lock()
             {
                 for p in pkts {
@@ -937,4 +1076,27 @@ fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<
         unsafe { RoUninitialize() };
     }
     res
+}
+
+/// Computes a fast perceptual audio level (`0..=1000`) from interleaved `f32` PCM samples
+/// with zero heap allocation.
+#[inline]
+fn samples_level_permille(samples: &[f32]) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sum_sq = 0.0f32;
+    let step = (samples.len() / 64).max(1);
+    let mut count = 0u32;
+    let mut i = 0;
+    while i < samples.len() {
+        let s = samples[i];
+        sum_sq += s * s;
+        count += 1;
+        i += step;
+    }
+    let rms = (sum_sq / count.max(1) as f32).sqrt();
+    // Gentle perceptual curve so quiet speech & loud game explosions both animate cleanly.
+    let boosted = (rms * 3.2).sqrt().clamp(0.0, 1.0);
+    (boosted * 1000.0).round() as u64
 }

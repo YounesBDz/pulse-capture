@@ -3,9 +3,11 @@ use thiserror::Error;
 /// Top-level error type for Pulse Capture core operations.
 #[derive(Debug, Error)]
 pub enum CaptureError {
+    #[cfg(windows)]
     #[error("Windows API error: {0}")]
     Windows(#[from] windows_core::Error),
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[error("NVENC encoder error: {0}")]
     Nvenc(#[from] rusty_nvenc::Error),
 

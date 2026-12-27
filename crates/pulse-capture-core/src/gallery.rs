@@ -90,7 +90,7 @@ pub fn list_clips_in_dirs(dirs: &[&Path]) -> Result<Vec<ClipItem>> {
         }
     }
 
-    clips.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    clips.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
     Ok(clips)
 }
 
@@ -120,14 +120,15 @@ fn read_mp4_meta(path: &Path, size_bytes: u64) -> (Option<f64>, Option<u32>, Opt
 
 /// Renames a clip safely within its parent directory, preserving its file extension.
 pub fn rename_clip(old_path: &Path, new_stem: &str) -> Result<PathBuf> {
-    let clean: String = new_stem
+    let raw_clean: String = new_stem
         .trim()
         .chars()
         .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
+    let clean = raw_clean.trim_matches(|c| c == '.' || c == ' ');
     if clean.is_empty() {
         return Err(CaptureError::InvalidConfig(
-            "New clip name cannot be empty".into(),
+            "New clip name cannot be empty or invalid".into(),
         ));
     }
     let ext = old_path

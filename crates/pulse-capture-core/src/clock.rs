@@ -1,62 +1,112 @@
-//! Monotonic QPC master clock shared across WGC video capture and WASAPI audio capture.
+//! Monotonic master clock shared across video and audio capture.
 //!
-//! Both `Direct3D11CaptureFrame::SystemRelativeTime` and `IAudioCaptureClient::GetBuffer`'s
-//! `pu64QPCPosition` report timestamps in 100-nanosecond (HNS) units derived from the
-//! Windows QueryPerformanceCounter (QPC) clock.
+//! On Windows, both `Direct3D11CaptureFrame::SystemRelativeTime` and
+//! `IAudioCaptureClient::GetBuffer`'s `pu64QPCPosition` report timestamps in
+//! 100-nanosecond (HNS) units derived from QueryPerformanceCounter (QPC).
+//! On macOS and Linux, `MasterClock` uses `std::time::Instant` anchored at creation.
 
+#[cfg(windows)]
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 /// 100-nanosecond ticks per second (Windows HNS / TimeSpan unit).
 pub const HNS_PER_SEC: i64 = 10_000_000;
 
-/// Monotonic QPC-based master clock.
+/// Monotonic master clock.
 #[derive(Debug, Clone, Copy)]
 pub struct MasterClock {
+    #[cfg(windows)]
     freq: i64,
+    #[cfg(windows)]
     start_hns: i64,
+    #[cfg(not(windows))]
+    start: std::time::Instant,
 }
 
 impl MasterClock {
-    /// Creates a new master clock anchored at the current QPC instant.
+    /// Creates a new master clock anchored at the current monotonic instant.
     pub fn start_now() -> Self {
-        let mut freq = 0i64;
-        // SAFETY: `QueryPerformanceFrequency` writes a non-zero frequency on Windows XP+.
-        unsafe {
-            let _ = QueryPerformanceFrequency(&mut freq);
+        #[cfg(windows)]
+        {
+            let mut freq = 0i64;
+            // SAFETY: `QueryPerformanceFrequency` writes a non-zero frequency on Windows XP+.
+            unsafe {
+                let _ = QueryPerformanceFrequency(&mut freq);
+            }
+            let freq = freq.max(1);
+            let start_hns = qpc_now_hns_with_freq(freq);
+            Self { freq, start_hns }
         }
-        let freq = freq.max(1);
-        let start_hns = qpc_now_hns_with_freq(freq);
-        Self { freq, start_hns }
+        #[cfg(not(windows))]
+        {
+            Self {
+                start: std::time::Instant::now(),
+            }
+        }
     }
 
-    /// Returns the QPC frequency in ticks per second.
+    /// Returns the clock frequency in ticks per second.
     #[inline]
     pub fn frequency(&self) -> i64 {
-        self.freq
+        #[cfg(windows)]
+        {
+            self.freq
+        }
+        #[cfg(not(windows))]
+        {
+            HNS_PER_SEC
+        }
     }
 
-    /// Returns the start anchor in 100-nanosecond QPC units.
+    /// Returns the start anchor in 100-nanosecond units.
     #[inline]
     pub fn start_hns(&self) -> i64 {
-        self.start_hns
+        #[cfg(windows)]
+        {
+            self.start_hns
+        }
+        #[cfg(not(windows))]
+        {
+            0
+        }
     }
 
-    /// Returns the current QPC time in 100-nanosecond units.
+    /// Returns the current clock time in 100-nanosecond units.
     #[inline]
     pub fn now_hns(&self) -> i64 {
-        qpc_now_hns_with_freq(self.freq)
+        #[cfg(windows)]
+        {
+            qpc_now_hns_with_freq(self.freq)
+        }
+        #[cfg(not(windows))]
+        {
+            (self.start.elapsed().as_nanos() / 100) as i64
+        }
     }
 
     /// Returns elapsed time since `start_now()` in 100-nanosecond units (clamped >= 0).
     #[inline]
     pub fn elapsed_hns(&self) -> i64 {
-        (self.now_hns() - self.start_hns).max(0)
+        #[cfg(windows)]
+        {
+            (self.now_hns() - self.start_hns).max(0)
+        }
+        #[cfg(not(windows))]
+        {
+            self.now_hns().max(0)
+        }
     }
 
-    /// Converts an absolute QPC timestamp (in 100-nanosecond units) to elapsed HNS since start.
+    /// Converts an absolute timestamp (in 100-nanosecond units) to elapsed HNS since start.
     #[inline]
     pub fn relative_hns(&self, absolute_hns: i64) -> i64 {
-        (absolute_hns - self.start_hns).max(0)
+        #[cfg(windows)]
+        {
+            (absolute_hns - self.start_hns).max(0)
+        }
+        #[cfg(not(windows))]
+        {
+            absolute_hns.max(0)
+        }
     }
 
     /// Converts elapsed HNS to a 90 kHz MPEG/MP4 video timestamp.
@@ -81,6 +131,7 @@ impl MasterClock {
 }
 
 /// Reads current QPC counter and converts to 100-nanosecond units using u128 to avoid overflow.
+#[cfg(windows)]
 #[inline]
 fn qpc_now_hns_with_freq(freq: i64) -> i64 {
     let mut counter = 0i64;
