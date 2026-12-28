@@ -57,13 +57,21 @@
 
 ---
 
+## Competitive comparison
+
+<p align="center">
+  <img src="assets/readme/competitive-comparison.png" alt="Pulse Capture v0.7.0 vs OBS Studio, NVIDIA ShadowPlay, Medal.tv, and SteelSeries GG" width="100%" />
+</p>
+
+---
+
 ## Speed, RAM, and overhead
 
 <p align="center">
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
 
-> Numbers above come from the native Rust GPU release build on an RTX 4050 laptop (`host_bytes = 0`, `12.5 ms` Pause/Resume A/V delta, `17/17` automated tests passing). Competitor numbers are typical observed ranges and change depending on plugins, scenes, and replay buffer length.
+> Numbers above come from the native Rust GPU release build on an RTX 4050 laptop (`host_bytes = 0`, `12.5 ms` Pause/Resume A/V delta, `20/20` automated unit tests + live E2E verification passing). Competitor numbers are typical observed ranges and change depending on plugins, scenes, and replay buffer length.
 
 ---
 
