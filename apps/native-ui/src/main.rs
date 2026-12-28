@@ -38,7 +38,8 @@ use pulse_capture_core::trim::trim_mp4_lossless;
 use theme::{
     DARK, Palette, RecordVisualState, apply_visuals, card_frame, circular_record_button,
     hero_frame, lerp_color, load_logo_texture, paint_audio_waveform, paint_live_status_badge,
-    primary_action_button, setup_fonts, sora_font, studio_button, studio_icon_chip, with_alpha,
+    paint_top_ambient_bar, primary_action_button, segmented_pill_bar, setup_fonts, sora_font,
+    studio_button, studio_icon_chip, with_alpha,
 };
 use tray::{SystemTrayHandle, TrayAction};
 
@@ -160,9 +161,11 @@ struct PulseNativeApp {
     allow_exit: bool,
     is_hidden_to_tray: bool,
 
-    // Live audio waveform ring buffer (fixed stack array — zero allocations)
+    // Live audio waveform ring buffer + peak-hold caps (fixed stack arrays — zero allocations)
     audio_wave_bars: [f32; 32],
+    audio_wave_peaks: [f32; 32],
     last_wave_tick: Instant,
+    nav_changed_at: Instant,
 
     // First-Run Setup Wizard Modal
     show_first_run: bool,
@@ -366,7 +369,9 @@ impl PulseNativeApp {
             allow_exit: false,
             is_hidden_to_tray: start_minimized,
             audio_wave_bars: [0.0; 32],
+            audio_wave_peaks: [0.0; 32],
             last_wave_tick: Instant::now(),
+            nav_changed_at: Instant::now() - Duration::from_secs(1),
             show_first_run,
             test_rec_running: false,
             test_rec_result: None,
@@ -715,14 +720,17 @@ impl PulseNativeApp {
     fn copy_clip_to_clipboard(&mut self, path: &str, p: Palette) {
         match clipboard::copy_file_to_clipboard(&PathBuf::from(path)) {
             Ok(()) => {
-                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                sound::play_cue(sound::SoundCue::Success, self.settings.notification_sounds);
                 self.push_toast(
                     "Copied to Clipboard",
                     format!("Press Ctrl+V in Discord or Explorer ({})", file_name_only(path)),
                     p.success,
                 );
             }
-            Err(e) => self.push_toast("Clipboard copy failed", e, p.recording),
+            Err(e) => {
+                sound::play_cue(sound::SoundCue::Error, self.settings.notification_sounds);
+                self.push_toast("Clipboard copy failed", e, p.recording);
+            }
         }
     }
 
@@ -756,7 +764,7 @@ impl PulseNativeApp {
     fn add_bookmark_now(&mut self, p: Palette) {
         match self.engine.add_bookmark() {
             Ok(t) => {
-                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                sound::play_cue(sound::SoundCue::Bookmark, self.settings.notification_sounds);
                 let ts = format_duration(t);
                 self.flash_overlay_banner(format!("★ Bookmark {ts}"), 2200);
                 self.push_toast(
@@ -766,6 +774,7 @@ impl PulseNativeApp {
                 );
             }
             Err(e) => {
+                sound::play_cue(sound::SoundCue::Error, self.settings.notification_sounds);
                 self.push_toast("Bookmark unavailable", e.to_string(), p.warning);
             }
         }
@@ -794,7 +803,7 @@ impl PulseNativeApp {
         }
     }
 
-    /// Shifts the live WASAPI audio level into the 32-bar fixed ring buffer (~24 Hz, zero allocations).
+    /// Shifts the live WASAPI audio level into the 32-bar fixed ring buffer + updates peak-hold caps.
     fn tick_audio_waveform(&mut self) {
         if self.last_wave_tick.elapsed() < Duration::from_millis(42) {
             return;
@@ -806,12 +815,22 @@ impl PulseNativeApp {
             let lvl = self.engine.audio_level();
             self.audio_wave_bars.copy_within(1..32, 0);
             self.audio_wave_bars[31] = lvl;
-        } else {
-            for b in &mut self.audio_wave_bars {
-                *b *= 0.80;
-                if *b < 0.005 {
-                    *b = 0.0;
+            self.audio_wave_peaks.copy_within(1..32, 0);
+            self.audio_wave_peaks[31] = lvl;
+            for i in 0..32 {
+                if self.audio_wave_bars[i] >= self.audio_wave_peaks[i] {
+                    self.audio_wave_peaks[i] = self.audio_wave_bars[i];
+                } else {
+                    self.audio_wave_peaks[i] = (self.audio_wave_peaks[i] - 0.018).max(0.0);
                 }
+            }
+        } else {
+            for i in 0..32 {
+                self.audio_wave_bars[i] *= 0.80;
+                if self.audio_wave_bars[i] < 0.005 {
+                    self.audio_wave_bars[i] = 0.0;
+                }
+                self.audio_wave_peaks[i] = (self.audio_wave_peaks[i] - 0.025).max(0.0);
             }
         }
     }
@@ -1462,13 +1481,17 @@ impl eframe::App for PulseNativeApp {
         // - Gentle ~16 Hz breathing pulse on Home idle
         // - Low-power 2 Hz telemetry refresh on static tabs
         if !self.is_hidden_to_tray {
+            let nav_transitioning = self.nav_changed_at.elapsed() < Duration::from_millis(220);
             let actively_animating = self.telemetry.recording
                 || self.telemetry.replay_active
                 || self.video_player.as_ref().is_some_and(|vp| vp.playing)
                 || self.toast.is_some()
                 || self.test_rec_running
-                || self.discord_export_running;
-            let repaint_ms = if actively_animating {
+                || self.discord_export_running
+                || nav_transitioning;
+            let repaint_ms = if nav_transitioning {
+                16
+            } else if actively_animating {
                 33
             } else if self.nav == NavTab::Home {
                 60
@@ -1526,12 +1549,19 @@ impl eframe::App for PulseNativeApp {
 
                 ui.add_space(22.0);
 
-                for (tab, icon, label) in [
+                let mut nav_rects = [egui::Rect::NOTHING; 4];
+                let nav_items = [
                     (NavTab::Home, Icon::Home, "Home"),
                     (NavTab::Gallery, Icon::Gallery, "Gallery"),
                     (NavTab::Settings, Icon::Settings, "Settings"),
                     (NavTab::Overlay, Icon::Overlay, "Overlay"),
-                ] {
+                ];
+                let active_idx = nav_items
+                    .iter()
+                    .position(|(t, _, _)| *t == self.nav)
+                    .unwrap_or(0);
+
+                for (idx, (tab, icon, label)) in nav_items.into_iter().enumerate() {
                     let active = self.nav == tab;
                     let text = if tab == NavTab::Gallery && !self.clips.is_empty() {
                         format!("{label} ({})", self.clips.len())
@@ -1539,34 +1569,32 @@ impl eframe::App for PulseNativeApp {
                         label.to_string()
                     };
                     let (row_rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(192.0, 38.0), egui::Sense::click());
+                        ui.allocate_exact_size(Vec2::new(192.0, 40.0), egui::Sense::click());
+                    nav_rects[idx] = row_rect;
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let hov = ui.ctx().animate_bool_with_time(
                         egui::Id::unique(("nav_hov", label)),
                         resp.hovered(),
                         0.15,
                     );
                     let fill = if active {
-                        p.raised
+                        lerp_color(p.raised, p.primary, 0.14)
                     } else if hov > 0.01 {
-                        with_alpha(p.raised, (hov * 180.0) as u8)
+                        with_alpha(p.raised, (hov * 195.0) as u8)
                     } else {
                         Color32::TRANSPARENT
                     };
                     ui.painter()
-                        .rect_filled(row_rect, CornerRadius::same(10), fill);
+                        .rect_filled(row_rect, CornerRadius::same(11), fill);
                     if active {
                         ui.painter().rect_stroke(
                             row_rect,
-                            CornerRadius::same(10),
-                            Stroke::new(1.0, p.border),
+                            CornerRadius::same(11),
+                            Stroke::new(1.0, lerp_color(p.border, p.accent, 0.45)),
                             egui::StrokeKind::Inside,
                         );
-                        // Crisp glowing left indicator pill
-                        let bar = egui::Rect::from_min_max(
-                            Pos2::new(row_rect.left() + 2.0, row_rect.top() + 8.0),
-                            Pos2::new(row_rect.left() + 5.0, row_rect.bottom() - 8.0),
-                        );
-                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
                     }
                     let icon_rect = egui::Rect::from_center_size(
                         Pos2::new(row_rect.left() + 22.0, row_rect.center().y),
@@ -1576,28 +1604,48 @@ impl eframe::App for PulseNativeApp {
                     let icon_col = if active {
                         p.accent
                     } else {
-                        lerp_color(p.muted, p.text, hov * 0.7)
+                        lerp_color(p.muted, p.text, hov * 0.75)
                     };
                     paint_icon(&mut icon_ui, icon, 16.0, icon_col);
                     ui.painter().text(
-                        Pos2::new(row_rect.left() + 38.0, row_rect.center().y),
+                        Pos2::new(row_rect.left() + 40.0, row_rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         text,
                         egui::FontId::proportional(13.5),
                         if active {
                             p.text
                         } else {
-                            lerp_color(p.muted, p.text, hov * 0.8)
+                            lerp_color(p.muted, p.text, hov * 0.85)
                         },
                     );
-                    if resp.clicked() {
+                    if resp.clicked() && self.nav != tab {
                         self.nav = tab;
+                        self.nav_changed_at = Instant::now();
+                        sound::play_cue(sound::SoundCue::TabSwitch, self.settings.notification_sounds);
                         if tab == NavTab::Gallery {
                             self.refresh_clips();
                         }
                     }
                     ui.add_space(4.0);
                 }
+
+                // Smoothly gliding active indicator pill along the left rail
+                let target_y = nav_rects[active_idx].center().y;
+                let slide_y = ui.ctx().animate_value_with_time(
+                    egui::Id::unique("nav_active_slide_y"),
+                    target_y,
+                    0.18,
+                );
+                let pill_x = nav_rects[active_idx].left() + 2.5;
+                let bar = egui::Rect::from_center_size(Pos2::new(pill_x, slide_y), Vec2::new(3.5, 22.0));
+                if p.is_dark {
+                    ui.painter().rect_filled(
+                        bar.expand(2.0),
+                        CornerRadius::same(3),
+                        with_alpha(p.accent, 65),
+                    );
+                }
+                ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
 
                 // Bottom GPU Status Card
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -1655,6 +1703,15 @@ impl eframe::App for PulseNativeApp {
                     .inner_margin(Margin::symmetric(22, 12)),
             )
             .show(ui, |ui| {
+                let top_rect = ui.max_rect();
+                paint_top_ambient_bar(
+                    ui.painter(),
+                    top_rect,
+                    rec_state,
+                    self.telemetry.replay_active,
+                    ui_time,
+                    p,
+                );
                 let heading = match self.nav {
                     NavTab::Home => "Home",
                     NavTab::Gallery => "Gallery",
@@ -1754,15 +1811,23 @@ impl eframe::App for PulseNativeApp {
                 );
             });
 
-        // Main Scrollable Canvas
+        // Main Scrollable Canvas (with crisp 180ms ease-out page transition on tab switch)
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(22)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| match self.nav {
-                    NavTab::Home => self.render_home(ui, p),
-                    NavTab::Gallery => self.render_gallery(ui, p),
-                    NavTab::Settings => self.render_settings(ui, p),
-                    NavTab::Overlay => self.render_overlay_tab(ui, p),
+                let nav_dt = (self.nav_changed_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+                let ease_out = 1.0 - (1.0 - nav_dt).powi(3);
+                let slide_offset = (1.0 - ease_out) * 10.0;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if slide_offset > 0.2 {
+                        ui.add_space(slide_offset);
+                    }
+                    match self.nav {
+                        NavTab::Home => self.render_home(ui, p),
+                        NavTab::Gallery => self.render_gallery(ui, p),
+                        NavTab::Settings => self.render_settings(ui, p),
+                        NavTab::Overlay => self.render_overlay_tab(ui, p),
+                    }
                 });
             });
 
@@ -2397,10 +2462,11 @@ impl PulseNativeApp {
 
             ui.add_space(16.0);
 
-            // Live Real-Time WASAPI Audio Waveform Meter (32 GPU-painted bars, zero allocations)
+            // Live Real-Time WASAPI Audio Waveform Meter (32 GPU-painted bars + peak-hold caps)
             paint_audio_waveform(
                 ui,
                 &self.audio_wave_bars,
+                &self.audio_wave_peaks,
                 rec_state,
                 self.telemetry.replay_active,
                 time,
@@ -2428,26 +2494,28 @@ impl PulseNativeApp {
                     });
                 });
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    for (mode, lbl) in [
-                        ("fullscreen", "Full Screen"),
-                        ("display", "Display"),
-                        ("window", "Window"),
-                    ] {
-                        let active = self.settings.capture_mode == mode;
-                        if ui
-                            .selectable_label(active, RichText::new(lbl).strong())
-                            .clicked()
-                        {
-                            self.settings.capture_mode = mode.into();
-                            if mode == "window" {
-                                self.refresh_sources();
-                            }
-                            self.save_settings();
-                            self.restart_replay_if_active(p);
-                        }
+                let modes = ["fullscreen", "display", "window"];
+                let sel_mode = modes
+                    .iter()
+                    .position(|&m| m == self.settings.capture_mode)
+                    .unwrap_or(0);
+                if let Some(new_idx) = segmented_pill_bar(
+                    ui,
+                    "capture_source_mode",
+                    &["Full Screen", "Display", "Window"],
+                    sel_mode,
+                    p.accent,
+                    p,
+                ) {
+                    let mode = modes[new_idx];
+                    self.settings.capture_mode = mode.into();
+                    sound::play_cue(sound::SoundCue::UiClick, self.settings.notification_sounds);
+                    if mode == "window" {
+                        self.refresh_sources();
                     }
-                });
+                    self.save_settings();
+                    self.restart_replay_if_active(p);
+                }
                 ui.add_space(8.0);
                 if self.settings.capture_mode == "display" {
                     let mut saved = false;
@@ -2663,7 +2731,38 @@ impl PulseNativeApp {
                                     .fit_to_exact_size(Vec2::new(ui.available_width(), thumb_h))
                                     .corner_radius(10.0)
                                     .sense(egui::Sense::click());
-                                if ui.add(img).clicked() {
+                                let resp = ui.add(img);
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    ui.painter().rect_filled(
+                                        resp.rect,
+                                        CornerRadius::same(10),
+                                        Color32::from_black_alpha(75),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        resp.rect,
+                                        CornerRadius::same(10),
+                                        Stroke::new(1.5, p.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    ui.painter().circle_filled(
+                                        resp.rect.center(),
+                                        18.0,
+                                        with_alpha(p.primary, 220),
+                                    );
+                                    ui.painter().text(
+                                        resp.rect.center() + Vec2::new(1.5, 0.0),
+                                        egui::Align2::CENTER_CENTER,
+                                        "▶",
+                                        egui::FontId::proportional(14.0),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                if resp.clicked() {
+                                    sound::play_cue(
+                                        sound::SoundCue::UiClick,
+                                        self.settings.notification_sounds,
+                                    );
                                     self.open_preview(clip.clone());
                                 }
                             } else {
@@ -2733,12 +2832,25 @@ impl PulseNativeApp {
                     .desired_width(230.0),
             );
             ui.add_space(6.0);
-            for (f, lbl) in [
-                (GalleryFilter::All, "All"),
-                (GalleryFilter::Video, "Videos"),
-                (GalleryFilter::Screenshot, "Screenshots"),
-            ] {
-                ui.selectable_value(&mut self.gallery_filter, f, lbl);
+            let g_filters = [
+                GalleryFilter::All,
+                GalleryFilter::Video,
+                GalleryFilter::Screenshot,
+            ];
+            let g_sel = g_filters
+                .iter()
+                .position(|&f| f == self.gallery_filter)
+                .unwrap_or(0);
+            if let Some(new_idx) = segmented_pill_bar(
+                ui,
+                "gallery_kind_filter",
+                &["All", "Videos", "Screenshots"],
+                g_sel,
+                p.accent,
+                p,
+            ) {
+                self.gallery_filter = g_filters[new_idx];
+                sound::play_cue(sound::SoundCue::UiClick, self.settings.notification_sounds);
             }
             ui.add_space(6.0);
             if !game_folders.is_empty() {
@@ -2859,7 +2971,38 @@ impl PulseNativeApp {
                                 .fit_to_exact_size(Vec2::new(ui.available_width(), thumb_h))
                                 .corner_radius(10.0)
                                 .sense(egui::Sense::click());
-                            if ui.add(img).clicked() {
+                            let resp = ui.add(img);
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                ui.painter().rect_filled(
+                                    resp.rect,
+                                    CornerRadius::same(10),
+                                    Color32::from_black_alpha(75),
+                                );
+                                ui.painter().rect_stroke(
+                                    resp.rect,
+                                    CornerRadius::same(10),
+                                    Stroke::new(1.5, p.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().circle_filled(
+                                    resp.rect.center(),
+                                    20.0,
+                                    with_alpha(p.primary, 225),
+                                );
+                                ui.painter().text(
+                                    resp.rect.center() + Vec2::new(1.5, 0.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    "▶",
+                                    egui::FontId::proportional(15.0),
+                                    Color32::WHITE,
+                                );
+                            }
+                            if resp.clicked() {
+                                sound::play_cue(
+                                    sound::SoundCue::UiClick,
+                                    self.settings.notification_sounds,
+                                );
                                 self.open_preview(clip.clone());
                             }
                         } else {
@@ -3077,24 +3220,27 @@ impl PulseNativeApp {
                 );
                 ui.add_space(16.0);
 
+                let corners = ["top-right", "top-left", "bottom-right", "bottom-left"];
+                let corner_labels = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"];
+                let c_sel = corners
+                    .iter()
+                    .position(|&c| c == self.settings.overlay_position)
+                    .unwrap_or(0);
                 ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - 360.0).max(0.0) * 0.5);
-                    for (pos, lbl) in [
-                        ("top-right", "Top Right"),
-                        ("top-left", "Top Left"),
-                        ("bottom-right", "Bottom Right"),
-                        ("bottom-left", "Bottom Left"),
-                    ] {
-                        let active = self.settings.overlay_position == pos;
-                        if ui
-                            .selectable_label(active, RichText::new(lbl).strong())
-                            .clicked()
-                        {
-                            self.settings.overlay_position = pos.into();
-                            self.overlay_needs_reposition = true;
-                            self.save_settings();
-                            self.push_toast("Overlay corner updated", lbl, p.accent);
-                        }
+                    ui.add_space((ui.available_width() - 376.0).max(0.0) * 0.5);
+                    if let Some(new_idx) = segmented_pill_bar(
+                        ui,
+                        "overlay_tab_corner",
+                        &corner_labels,
+                        c_sel,
+                        p.accent,
+                        p,
+                    ) {
+                        self.settings.overlay_position = corners[new_idx].into();
+                        self.overlay_needs_reposition = true;
+                        sound::play_cue(sound::SoundCue::UiClick, self.settings.notification_sounds);
+                        self.save_settings();
+                        self.push_toast("Overlay corner updated", corner_labels[new_idx], p.accent);
                     }
                 });
 
@@ -3117,17 +3263,28 @@ impl PulseNativeApp {
     }
 
     fn render_settings(&mut self, ui: &mut egui::Ui, p: Palette) {
-        ui.horizontal(|ui| {
-            for (t, lbl) in [
-                (SettingsTab::Video, "Video"),
-                (SettingsTab::Audio, "Audio"),
-                (SettingsTab::Hotkeys, "Hotkeys"),
-                (SettingsTab::Storage, "Storage"),
-                (SettingsTab::Overlay, "Overlay"),
-            ] {
-                ui.selectable_value(&mut self.settings_tab, t, RichText::new(lbl).strong());
-            }
-        });
+        let s_tabs = [
+            SettingsTab::Video,
+            SettingsTab::Audio,
+            SettingsTab::Hotkeys,
+            SettingsTab::Storage,
+            SettingsTab::Overlay,
+        ];
+        let s_sel = s_tabs
+            .iter()
+            .position(|&t| t == self.settings_tab)
+            .unwrap_or(0);
+        if let Some(new_idx) = segmented_pill_bar(
+            ui,
+            "settings_tabs_bar",
+            &["Video", "Audio", "Hotkeys", "Storage", "Overlay"],
+            s_sel,
+            p.primary,
+            p,
+        ) {
+            self.settings_tab = s_tabs[new_idx];
+            sound::play_cue(sound::SoundCue::TabSwitch, self.settings.notification_sounds);
+        }
         ui.add_space(14.0);
 
         card_frame(p).show(ui, |ui| {
@@ -3883,6 +4040,15 @@ fn icon_chip_button(
         })
         .response
         .interact(egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same(10),
+            Stroke::new(1.2, icon_color),
+            egui::StrokeKind::Inside,
+        );
+    }
     resp.clicked()
 }
 
@@ -3894,17 +4060,34 @@ fn telemetry_card(
     sub: &str,
     sub_color: Color32,
 ) {
-    card_frame(p).show(ui, |ui| {
+    let inner = card_frame(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.set_min_height(84.0);
-        ui.label(RichText::new(label).size(12.0).color(p.muted));
+        ui.set_min_height(88.0);
+        ui.label(RichText::new(label).size(11.5).strong().color(p.muted));
         ui.add_space(6.0);
         ui.add(
-            egui::Label::new(RichText::new(value).font(sora_font(19.0)).color(p.text)).truncate(),
+            egui::Label::new(RichText::new(value).font(sora_font(19.5)).color(p.text)).truncate(),
         );
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(sub).size(11.5).color(sub_color)).truncate());
     });
+    let r = inner.response.rect;
+    // Crisp top accent hairline on each telemetry card
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.left() + 18.0, r.top() + 1.0),
+            Pos2::new(r.right() - 18.0, r.top() + 1.0),
+        ],
+        Stroke::new(1.8, with_alpha(sub_color, if inner.response.hovered() { 220 } else { 110 })),
+    );
+    if inner.response.hovered() {
+        ui.painter().rect_stroke(
+            r,
+            CornerRadius::same(15),
+            Stroke::new(1.1, with_alpha(sub_color, 130)),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 fn scan_clips(settings: &AppSettings) -> Vec<ClipItem> {
