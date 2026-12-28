@@ -21,10 +21,13 @@ pub struct ReplaySnapshot {
     pub fps: u32,
     pub codec: VideoCodec,
     pub has_audio: bool,
+    pub has_voice_track: bool,
     pub has_mic_track: bool,
     pub video: Vec<EncodedVideoPacket>,
     pub audio: Vec<EncodedAudioPacket>,
+    pub voice_audio: Vec<EncodedAudioPacket>,
     pub mic_audio: Vec<EncodedAudioPacket>,
+    pub markers_sec: Vec<f64>,
 }
 
 /// GOP-aligned rolling memory buffer for Instant Replay.
@@ -36,10 +39,13 @@ pub struct ReplayRingBuffer {
     fps: u32,
     codec: VideoCodec,
     has_audio: bool,
+    has_voice_track: bool,
     has_mic_track: bool,
     video: VecDeque<EncodedVideoPacket>,
     audio: VecDeque<EncodedAudioPacket>,
+    voice_audio: VecDeque<EncodedAudioPacket>,
     mic_audio: VecDeque<EncodedAudioPacket>,
+    bookmarks_90k: VecDeque<u64>,
 }
 
 impl ReplayRingBuffer {
@@ -60,6 +66,7 @@ impl ReplayRingBuffer {
             sps_pps,
             has_audio,
             false,
+            false,
         )
     }
 
@@ -72,6 +79,7 @@ impl ReplayRingBuffer {
         codec: VideoCodec,
         sps_pps: Vec<u8>,
         has_audio: bool,
+        has_voice_track: bool,
         has_mic_track: bool,
     ) -> Self {
         let clamped_sec = max_seconds.clamp(10, 1200) as u64;
@@ -83,14 +91,21 @@ impl ReplayRingBuffer {
             fps: fps.max(15),
             codec,
             has_audio,
+            has_voice_track,
             has_mic_track,
             video: VecDeque::with_capacity(clamped_sec as usize * fps.max(15) as usize),
             audio: VecDeque::with_capacity(clamped_sec as usize * 48),
+            voice_audio: VecDeque::with_capacity(if has_voice_track {
+                clamped_sec as usize * 48
+            } else {
+                0
+            }),
             mic_audio: VecDeque::with_capacity(if has_mic_track {
                 clamped_sec as usize * 48
             } else {
                 0
             }),
+            bookmarks_90k: VecDeque::new(),
         }
     }
 
@@ -106,11 +121,26 @@ impl ReplayRingBuffer {
         self.audio.push_back(pkt);
     }
 
+    pub fn push_voice_audio(&mut self, pkt: EncodedAudioPacket) {
+        if !self.has_voice_track {
+            return;
+        }
+        self.voice_audio.push_back(pkt);
+    }
+
     pub fn push_mic_audio(&mut self, pkt: EncodedAudioPacket) {
         if !self.has_mic_track {
             return;
         }
         self.mic_audio.push_back(pkt);
+    }
+
+    /// Drops a highlight bookmark at the latest buffered video PTS and returns its relative seconds.
+    pub fn push_bookmark_now(&mut self) -> f64 {
+        let pts = self.video.back().map(|p| p.pts_90k).unwrap_or(0);
+        self.bookmarks_90k.push_back(pts);
+        let first = self.video.front().map(|p| p.pts_90k).unwrap_or(0);
+        pts.saturating_sub(first) as f64 / 90_000.0
     }
 
     /// Current buffered duration in seconds.
@@ -155,9 +185,23 @@ impl ReplayRingBuffer {
                         break;
                     }
                 }
+                while let Some(v) = self.voice_audio.front() {
+                    if v.pts_48k + v.duration_48k as u64 <= cutoff_48k {
+                        self.voice_audio.pop_front();
+                    } else {
+                        break;
+                    }
+                }
                 while let Some(m) = self.mic_audio.front() {
                     if m.pts_48k + m.duration_48k as u64 <= cutoff_48k {
                         self.mic_audio.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                while let Some(&bm) = self.bookmarks_90k.front() {
+                    if bm < new_first_v_90k {
+                        self.bookmarks_90k.pop_front();
                     } else {
                         break;
                     }
@@ -205,6 +249,17 @@ impl ReplayRingBuffer {
             })
             .collect();
 
+        let voice_audio: Vec<EncodedAudioPacket> = self
+            .voice_audio
+            .iter()
+            .filter(|a| a.pts_48k >= base_a_48k)
+            .map(|a| EncodedAudioPacket {
+                data: a.data.clone(),
+                pts_48k: a.pts_48k.saturating_sub(base_a_48k),
+                duration_48k: a.duration_48k,
+            })
+            .collect();
+
         let mic_audio: Vec<EncodedAudioPacket> = self
             .mic_audio
             .iter()
@@ -216,6 +271,13 @@ impl ReplayRingBuffer {
             })
             .collect();
 
+        let markers_sec: Vec<f64> = self
+            .bookmarks_90k
+            .iter()
+            .filter(|&&bm| bm >= base_v_90k)
+            .map(|&bm| bm.saturating_sub(base_v_90k) as f64 / 90_000.0)
+            .collect();
+
         Ok(ReplaySnapshot {
             sps_pps: self.sps_pps.clone(),
             width: self.width,
@@ -223,15 +285,19 @@ impl ReplayRingBuffer {
             fps: self.fps,
             codec: self.codec,
             has_audio: self.has_audio && !audio.is_empty(),
+            has_voice_track: self.has_voice_track && !voice_audio.is_empty(),
             has_mic_track: self.has_mic_track && !mic_audio.is_empty(),
             video,
             audio,
+            voice_audio,
             mic_audio,
+            markers_sec,
         })
     }
 }
 
-/// Muxes a `ReplaySnapshot` directly to an MP4 file on disk (no re-encoding).
+/// Muxes a `ReplaySnapshot` directly to an MP4 file on disk (no re-encoding) and writes any
+/// highlight bookmark sidecar next to the clip.
 pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Result<f64> {
     if snapshot.video.is_empty() {
         return Err(CaptureError::Pipeline("Replay snapshot is empty".into()));
@@ -241,15 +307,19 @@ pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Re
     let default_step = (90_000 / snapshot.fps.max(15)) as u64;
     let end_pts_90k = last_pts_90k + default_step;
 
-    let audio_tracks = if snapshot.has_audio && snapshot.has_mic_track {
-        2
-    } else if snapshot.has_audio {
-        1
-    } else {
-        0
-    };
+    let mut audio_tracks = 0u8;
+    if snapshot.has_audio {
+        audio_tracks += 1;
+    }
+    if snapshot.has_voice_track {
+        audio_tracks += 1;
+    }
+    if snapshot.has_mic_track {
+        audio_tracks += 1;
+    }
 
-    if snapshot.codec == VideoCodec::Hevc {
+    let markers = snapshot.markers_sec;
+    let dur = if snapshot.codec == VideoCodec::Hevc {
         let mut muxer = FragmentedMp4Muxer::create(
             output_path,
             snapshot.width,
@@ -262,37 +332,64 @@ pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Re
         for pkt in snapshot.video {
             muxer.write_video(pkt)?;
         }
-        for pkt in &snapshot.audio {
-            muxer.write_audio(pkt)?;
+        let mut next_track = 0usize;
+        if snapshot.has_audio {
+            for pkt in &snapshot.audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
+            next_track += 1;
         }
-        for pkt in &snapshot.mic_audio {
-            muxer.write_mic_audio(pkt)?;
+        if snapshot.has_voice_track {
+            for pkt in &snapshot.voice_audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
+            next_track += 1;
+        }
+        if snapshot.has_mic_track {
+            for pkt in &snapshot.mic_audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
         }
         let (total_v_90k, _) = muxer.finish(end_pts_90k)?;
-        return Ok(total_v_90k as f64 / 90_000.0);
-    }
+        total_v_90k as f64 / 90_000.0
+    } else {
+        let mut muxer = PulseMp4Muxer::create_with_audio_tracks(
+            output_path,
+            snapshot.width,
+            snapshot.height,
+            snapshot.fps,
+            &snapshot.sps_pps,
+            audio_tracks,
+        )?;
+        for pkt in snapshot.video {
+            muxer.write_video(pkt)?;
+        }
+        let mut next_track = 0usize;
+        if snapshot.has_audio {
+            for pkt in &snapshot.audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
+            next_track += 1;
+        }
+        if snapshot.has_voice_track {
+            for pkt in &snapshot.voice_audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
+            next_track += 1;
+        }
+        if snapshot.has_mic_track {
+            for pkt in &snapshot.mic_audio {
+                muxer.write_audio_track(next_track, pkt)?;
+            }
+        }
+        let (total_v_90k, _) = muxer.finish(end_pts_90k)?;
+        total_v_90k as f64 / 90_000.0
+    };
 
-    let mut muxer = PulseMp4Muxer::create_with_audio_tracks(
-        output_path,
-        snapshot.width,
-        snapshot.height,
-        snapshot.fps,
-        &snapshot.sps_pps,
-        audio_tracks,
-    )?;
-
-    for pkt in snapshot.video {
-        muxer.write_video(pkt)?;
+    if !markers.is_empty() {
+        let _ = crate::gallery::save_markers(output_path, &markers);
     }
-    for pkt in &snapshot.audio {
-        muxer.write_audio(pkt)?;
-    }
-    for pkt in &snapshot.mic_audio {
-        muxer.write_mic_audio(pkt)?;
-    }
-
-    let (total_v_90k, _) = muxer.finish(end_pts_90k)?;
-    Ok(total_v_90k as f64 / 90_000.0)
+    Ok(dur)
 }
 
 #[cfg(test)]

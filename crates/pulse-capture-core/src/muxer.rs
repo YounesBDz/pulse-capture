@@ -15,19 +15,17 @@ use crate::error::{CaptureError, Result};
 
 const VIDEO_TRACK_ID: u32 = 1;
 const AUDIO_TRACK_ID: u32 = 2;
-const MIC_AUDIO_TRACK_ID: u32 = 3;
 const VIDEO_TIMESCALE: u32 = 90_000;
 const AUDIO_TIMESCALE: u32 = 48_000;
 
 /// Stateful MP4 muxer that buffers 1 video frame so each VFR frame gets its exact QPC duration,
-/// supporting 0, 1 (mixed), or 2 (separate System + Mic) 48 kHz stereo AAC-LC audio tracks.
+/// supporting 0..=3 stereo 48 kHz AAC-LC audio tracks (Game/System, Discord/Voice, Microphone).
 pub struct PulseMp4Muxer {
     writer: Mp4Writer<BufWriter<File>>,
     pending_video: Option<EncodedVideoPacket>,
     default_frame_dur_90k: u32,
     pub total_video_90k: u64,
-    pub total_audio_48k: u64,
-    pub total_mic_audio_48k: u64,
+    pub total_audio_48k: [u64; 3],
     audio_track_count: u8,
 }
 
@@ -51,8 +49,8 @@ impl PulseMp4Muxer {
         )
     }
 
-    /// Creates an MP4 file with an H.264 video track and `audio_track_count` (`0`, `1`, or `2`)
-    /// stereo 48 kHz AAC-LC tracks (Track 2 = System/Game, Track 3 = Microphone).
+    /// Creates an MP4 file with an H.264 video track and `audio_track_count` (`0..=3`)
+    /// stereo 48 kHz AAC-LC tracks (Track 2 = System/Game, Track 3 = Voice/Mic, Track 4 = Mic).
     pub fn create_with_audio_tracks(
         path: &Path,
         width: u16,
@@ -62,7 +60,7 @@ impl PulseMp4Muxer {
         audio_track_count: u8,
     ) -> Result<Self> {
         let (sps, pps) = extract_sps_pps(annexb_sps_pps)?;
-        let tracks = audio_track_count.min(2);
+        let tracks = audio_track_count.min(3);
 
         let file = File::create(path)?;
         let buf = BufWriter::with_capacity(256 * 1024, file);
@@ -114,8 +112,7 @@ impl PulseMp4Muxer {
             pending_video: None,
             default_frame_dur_90k,
             total_video_90k: 0,
-            total_audio_48k: 0,
-            total_mic_audio_48k: 0,
+            total_audio_48k: [0; 3],
             audio_track_count: tracks,
         })
     }
@@ -136,38 +133,31 @@ impl PulseMp4Muxer {
         Ok(())
     }
 
-    /// Writes an encoded raw AAC-LC audio packet to Track 1 (System/Game or mixed audio).
-    pub fn write_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
-        if self.audio_track_count == 0 {
+    /// Writes an encoded raw AAC-LC audio packet to audio track `idx` (`0`, `1`, or `2`).
+    pub fn write_audio_track(&mut self, idx: usize, pkt: &EncodedAudioPacket) -> Result<()> {
+        if idx >= self.audio_track_count as usize || idx >= 3 {
             return Ok(());
         }
         let sample = Mp4Sample {
-            start_time: self.total_audio_48k,
+            start_time: self.total_audio_48k[idx],
             duration: pkt.duration_48k,
             rendering_offset: 0,
             is_sync: true,
             bytes: Bytes::copy_from_slice(&pkt.data),
         };
-        self.writer.write_sample(AUDIO_TRACK_ID, &sample)?;
-        self.total_audio_48k += pkt.duration_48k as u64;
+        self.writer.write_sample(AUDIO_TRACK_ID + idx as u32, &sample)?;
+        self.total_audio_48k[idx] += pkt.duration_48k as u64;
         Ok(())
     }
 
-    /// Writes an encoded raw AAC-LC audio packet to Track 2 (separate Microphone track).
+    /// Writes an encoded raw AAC-LC audio packet to Audio Track 0 (System/Game or mixed audio).
+    pub fn write_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
+        self.write_audio_track(0, pkt)
+    }
+
+    /// Writes an encoded raw AAC-LC audio packet to Audio Track 1 (2nd audio track).
     pub fn write_mic_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
-        if self.audio_track_count < 2 {
-            return Ok(());
-        }
-        let sample = Mp4Sample {
-            start_time: self.total_mic_audio_48k,
-            duration: pkt.duration_48k,
-            rendering_offset: 0,
-            is_sync: true,
-            bytes: Bytes::copy_from_slice(&pkt.data),
-        };
-        self.writer.write_sample(MIC_AUDIO_TRACK_ID, &sample)?;
-        self.total_mic_audio_48k += pkt.duration_48k as u64;
-        Ok(())
+        self.write_audio_track(1, pkt)
     }
 
     /// Flushes the final pending video frame (extending it to `end_pts_90k`) and writes `moov`.
@@ -182,7 +172,7 @@ impl PulseMp4Muxer {
             self.emit_video_sample(&last, dur)?;
         }
         self.writer.write_end()?;
-        Ok((self.total_video_90k, self.total_audio_48k))
+        Ok((self.total_video_90k, self.total_audio_48k[0]))
     }
 
     fn emit_video_sample(&mut self, pkt: &EncodedVideoPacket, duration: u32) -> Result<()> {

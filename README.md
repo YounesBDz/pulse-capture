@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.6.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.6.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.6.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.7.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.7.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20(.AppImage%20%2F%20.deb)-v0.7.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -108,25 +108,28 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/SHA256SUMS.txt).
+All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/SHA256SUMS.txt).
 
-| Platform | Architecture | Installer | Notes |
+| Platform | Architecture | Installer / Package | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.6.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC (H.265), crash-safe fragmented MP4, per-app Game-Only Audio, separate Game & Mic tracks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.6.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, per-app WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.6.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.6.0-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.6.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.7.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC, crash-safe fMP4, 3-track audio (Game + Discord + Mic), `<10 MB` Discord export, clipboard copy, bookmarks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.7.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, 3-track WASAPI |
+| **Linux (Universal)** | x86_64 (`amd64`) | [PulseCapture-0.7.0-Linux-x86_64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Linux-x86_64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Linux-x86_64.deb) | Universal `.AppImage` (Bazzite, SteamOS/Steam Deck, Fedora, Arch, CachyOS) or `.deb` for Ubuntu/Debian |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.7.0-Linux-aarch64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Linux-aarch64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/PulseCapture-0.7.0-Linux-aarch64.deb) | Native ARM64 `.AppImage` and `.deb` packages |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
-## What is new in v0.6.0
+## What is new in v0.7.0
 
-- **H.265 / HEVC hardware encoding with automatic H.264 fallback**: Choose **H.264** or **H.265 / HEVC** in *Settings -> Video*. Uses zero-copy NVIDIA NVENC HEVC or Media Foundation hardware HEVC (AMF/QSV/ARM) with a spec-compliant `hvcC` MP4 box (VPS/SPS/PPS), falling back to H.264 automatically on GPUs without HEVC support.
-- **Crash-safe Fragmented MP4 recording (`fMP4`)**: Enabled by default in *Settings -> Video*. Flushes self-contained `moof` + `mdat` fragments to disk on every 2-second GOP so a power loss or crash never corrupts your recording — and the output is still a standard `.mp4` file with zero remuxing.
-- **Per-app Game-Only Audio isolation**: Toggle **Game-Only Audio Isolation** in *Settings -> Audio* to capture only the targeted game process's audio via Windows 10 2004+ / 11 WASAPI Process Loopback — keeping Discord, Spotify, and browser tabs out of your clips (falls back to system loopback automatically when capturing the desktop).
-- **Includes all v0.4.0 – v0.5.0 upgrades**: Separate Game + Mic audio tracks, System/Mic gain sliders + RMS noise gate, GPU-accelerated BGRA-to-NV12 for AMD/Intel, Start with Windows (`--minimized` to tray), auto-start Instant Replay, Game-Only Privacy Mode (Desktop Capture toggle), audio save chimes, and live Capture / zero-DLL-injection ETW Game FPS counter.
+- **1-click Discord `< 10 MB` exporter and clipboard file copy**: Compress any clip natively via Windows Media Foundation to fit under Discord's 10 MB cap (zero `ffmpeg` needed) and auto-copy the file to your clipboard (`CF_HDROP`) so you can press `Ctrl+V` straight into Discord, Telegram, or WhatsApp.
+- **Per-game folders, readable dates, Favorites, and Storage Auto-Cap**: Recordings save cleanly as `<GameName>/<GameName>_YYYY-MM-DD_HH-MM-SS_mmm.mp4`, with a Game Filter and `★ Favorite` lock in Gallery. Set a max folder size in *Settings -> Storage* to auto-delete oldest unstarred clips while keeping favorites safe.
+- **Highlight bookmarks (`Alt+M`) on the player timeline**: Press `Alt+M` mid-game to drop a highlight marker during recording or Instant Replay. Markers appear as clickable pins on the player scrub bar with a 1-click **Trim ±10s** shortcut.
+- **3-track audio separation (Game + Discord/Voice + Mic)**: Auto-detects Discord / Vesktop / TeamSpeak via Windows Process Loopback and writes Game (Track 1), Voice Chat (Track 2), and Microphone (Track 3) as three independent 48 kHz AAC tracks while excluding Spotify and browsers.
+- **Universal Linux `.AppImage` builds**: Official `x86_64` and `aarch64` `.AppImage` packages for Bazzite, SteamOS / Steam Deck, Fedora, Arch, and CachyOS alongside `.deb`.
+- **DRM-safe Instant Replay**: Unlike ShadowPlay, background Netflix, Spotify, or browser DRM tabs never shut off Instant Replay.
+- **Includes v0.4.0 – v0.6.0 upgrades**: H.265/HEVC with valid `hvcC`, crash-safe Fragmented MP4 (`fMP4`), Start with Windows (`--minimized`), Game-Only Privacy Mode, audio save chimes, and zero-DLL-injection ETW Game FPS counter.
 
 ---
 

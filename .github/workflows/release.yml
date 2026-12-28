@@ -65,7 +65,7 @@ jobs:
             if ($cmd) { $makensis = $cmd.Source } else { throw "makensis.exe not found after install" }
           }
 
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.6.0" }
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.7.0" }
           $ver = $tag.TrimStart('v')
           $out = Join-Path $PWD "dist"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -131,9 +131,9 @@ jobs:
           ./target/release/pulse-capture-native --version
           ./target/release/pulse-capture-native --help
 
-      - name: Build Linux Debian/Ubuntu Installer (.deb)
+      - name: Build Linux Debian/Ubuntu Installer (.deb) & Universal AppImage
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.6.0}"
+          TAG="${GITHUB_REF_NAME:-v0.7.0}"
           VER="${TAG#v}"
           PKG="deb-pkg"
           mkdir -p dist "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" "$PKG/usr/share/doc/pulse-capture"
@@ -167,6 +167,33 @@ jobs:
 
           dpkg-deb --build --root-owner-group "$PKG" "dist/PulseCapture-${VER}-Linux-${{ matrix.arch }}.deb"
           rm -rf "$PKG"
+
+          # Also build universal AppImage for Bazzite, SteamOS / Steam Deck, Fedora, Arch, CachyOS
+          APPDIR="PulseCapture.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp target/release/pulse-capture-native "$APPDIR/usr/bin/pulse-capture"
+          chmod 0755 "$APPDIR/usr/bin/pulse-capture"
+          cp assets/brand/icon.png "$APPDIR/pulse-capture.png"
+          cp assets/brand/icon.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/pulse-capture.png"
+          cat > "$APPDIR/pulse-capture.desktop" <<EOF
+          [Desktop Entry]
+          Name=Pulse Capture
+          Exec=pulse-capture
+          Icon=pulse-capture
+          Type=Application
+          Categories=AudioVideo;Recorder;Utility;
+          EOF
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "$HERE/usr/bin/pulse-capture" "$@"
+          EOF
+          chmod 0755 "$APPDIR/AppRun"
+
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage" -o appimagetool.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH="${{ matrix.arch }}" ./appimagetool.AppImage --appimage-extract-and-run "$APPDIR" "dist/PulseCapture-${VER}-Linux-${{ matrix.arch }}.AppImage"
+          rm -rf "$APPDIR" appimagetool.AppImage
           ls -lh dist/
 
       - name: Upload Linux ${{ matrix.arch }} installer
@@ -199,6 +226,7 @@ jobs:
           subject-path: |
             release-artifacts/PulseCapture-*.exe
             release-artifacts/PulseCapture-*.deb
+            release-artifacts/PulseCapture-*.AppImage
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -209,4 +237,5 @@ jobs:
           files: |
             release-artifacts/PulseCapture-*.exe
             release-artifacts/PulseCapture-*.deb
+            release-artifacts/PulseCapture-*.AppImage
             release-artifacts/SHA256SUMS.txt

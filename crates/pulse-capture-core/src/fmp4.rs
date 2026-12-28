@@ -16,7 +16,6 @@ use crate::muxer::{extract_sps_pps, iter_annexb_nals};
 
 const VIDEO_TRACK_ID: u32 = 1;
 const AUDIO_TRACK_ID: u32 = 2;
-const MIC_AUDIO_TRACK_ID: u32 = 3;
 const VIDEO_TIMESCALE: u32 = 90_000;
 const AUDIO_TIMESCALE: u32 = 48_000;
 
@@ -26,7 +25,8 @@ struct QueuedSample {
     data: Vec<u8>,
 }
 
-/// Crash-safe Fragmented MP4 muxer (`ftyp` + `moov` + periodic `moof`/`mdat` fragments).
+/// Crash-safe Fragmented MP4 muxer (`ftyp` + `moov` + periodic `moof`/`mdat` fragments)
+/// supporting H.264/HEVC video and `0..=3` separate 48 kHz stereo AAC-LC audio tracks.
 pub struct FragmentedMp4Muxer {
     writer: BufWriter<File>,
     codec: VideoCodec,
@@ -37,21 +37,18 @@ pub struct FragmentedMp4Muxer {
 
     // Current fragment queues (flushed to disk on every IDR keyframe / GOP boundary).
     frag_video: Vec<QueuedSample>,
-    frag_audio: Vec<QueuedSample>,
-    frag_mic: Vec<QueuedSample>,
+    frag_audio: [Vec<QueuedSample>; 3],
 
     frag_video_base_dts: u64,
-    frag_audio_base_dts: u64,
-    frag_mic_base_dts: u64,
+    frag_audio_base_dts: [u64; 3],
 
     pub total_video_90k: u64,
-    pub total_audio_48k: u64,
-    pub total_mic_audio_48k: u64,
+    pub total_audio_48k: [u64; 3],
     pub fragments_flushed: u32,
 }
 
 impl FragmentedMp4Muxer {
-    /// Creates a crash-safe fragmented MP4 file for H.264 or HEVC video and 0/1/2 AAC tracks.
+    /// Creates a crash-safe fragmented MP4 file for H.264 or HEVC video and 0..=3 AAC tracks.
     pub fn create(
         path: &Path,
         width: u16,
@@ -61,7 +58,7 @@ impl FragmentedMp4Muxer {
         annexb_param_sets: &[u8],
         audio_track_count: u8,
     ) -> Result<Self> {
-        let tracks = audio_track_count.min(2);
+        let tracks = audio_track_count.min(3);
         let file = File::create(path)?;
         let mut writer = BufWriter::with_capacity(256 * 1024, file);
 
@@ -79,14 +76,15 @@ impl FragmentedMp4Muxer {
             pending_video: None,
             seq_number: 1,
             frag_video: Vec::with_capacity(256),
-            frag_audio: Vec::with_capacity(128),
-            frag_mic: Vec::with_capacity(128),
+            frag_audio: [
+                Vec::with_capacity(128),
+                Vec::with_capacity(128),
+                Vec::with_capacity(128),
+            ],
             frag_video_base_dts: 0,
-            frag_audio_base_dts: 0,
-            frag_mic_base_dts: 0,
+            frag_audio_base_dts: [0; 3],
             total_video_90k: 0,
-            total_audio_48k: 0,
-            total_mic_audio_48k: 0,
+            total_audio_48k: [0; 3],
             fragments_flushed: 0,
         })
     }
@@ -117,32 +115,28 @@ impl FragmentedMp4Muxer {
         Ok(())
     }
 
-    /// Queues an AAC-LC packet for Audio Track 1 (System/Game or mixed).
-    pub fn write_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
-        if self.audio_track_count == 0 {
+    /// Queues an AAC-LC packet for audio track `idx` (`0`, `1`, or `2`).
+    pub fn write_audio_track(&mut self, idx: usize, pkt: &EncodedAudioPacket) -> Result<()> {
+        if idx >= self.audio_track_count as usize || idx >= 3 {
             return Ok(());
         }
-        self.frag_audio.push(QueuedSample {
+        self.frag_audio[idx].push(QueuedSample {
             duration: pkt.duration_48k,
             is_sync: true,
             data: pkt.data.clone(),
         });
-        self.total_audio_48k += pkt.duration_48k as u64;
+        self.total_audio_48k[idx] += pkt.duration_48k as u64;
         Ok(())
     }
 
-    /// Queues an AAC-LC packet for Audio Track 2 (separate Microphone track).
+    /// Queues an AAC-LC packet for Audio Track 0 (System/Game or mixed).
+    pub fn write_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
+        self.write_audio_track(0, pkt)
+    }
+
+    /// Queues an AAC-LC packet for Audio Track 1 (2nd audio track).
     pub fn write_mic_audio(&mut self, pkt: &EncodedAudioPacket) -> Result<()> {
-        if self.audio_track_count < 2 {
-            return Ok(());
-        }
-        self.frag_mic.push(QueuedSample {
-            duration: pkt.duration_48k,
-            is_sync: true,
-            data: pkt.data.clone(),
-        });
-        self.total_mic_audio_48k += pkt.duration_48k as u64;
-        Ok(())
+        self.write_audio_track(1, pkt)
     }
 
     /// Flushes the final pending video frame and writes the last `moof` + `mdat` fragment.
@@ -156,11 +150,11 @@ impl FragmentedMp4Muxer {
             };
             self.push_video_sample(&last, dur);
         }
-        if !self.frag_video.is_empty() || !self.frag_audio.is_empty() || !self.frag_mic.is_empty() {
+        if !self.frag_video.is_empty() || self.frag_audio.iter().any(|q| !q.is_empty()) {
             self.flush_fragment()?;
         }
         self.writer.flush()?;
-        Ok((self.total_video_90k, self.total_audio_48k))
+        Ok((self.total_video_90k, self.total_audio_48k[0]))
     }
 
     fn push_video_sample(&mut self, pkt: &EncodedVideoPacket, duration: u32) {
@@ -178,29 +172,25 @@ impl FragmentedMp4Muxer {
 
     /// Writes a self-contained `moof` + `mdat` fragment and flushes it immediately to disk.
     pub fn flush_fragment(&mut self) -> Result<()> {
-        if self.frag_video.is_empty() && self.frag_audio.is_empty() && self.frag_mic.is_empty() {
+        if self.frag_video.is_empty() && self.frag_audio.iter().all(|q| q.is_empty()) {
             return Ok(());
         }
 
         // Collect active tracks in this fragment: (track_id, base_dts, samples, is_video)
-        let mut active: Vec<(u32, u64, Vec<QueuedSample>, bool)> = Vec::with_capacity(3);
+        let mut active: Vec<(u32, u64, Vec<QueuedSample>, bool)> = Vec::with_capacity(4);
         if !self.frag_video.is_empty() {
             let v = std::mem::take(&mut self.frag_video);
             let dur_sum: u64 = v.iter().map(|s| s.duration as u64).sum();
             active.push((VIDEO_TRACK_ID, self.frag_video_base_dts, v, true));
             self.frag_video_base_dts += dur_sum;
         }
-        if !self.frag_audio.is_empty() {
-            let a = std::mem::take(&mut self.frag_audio);
-            let dur_sum: u64 = a.iter().map(|s| s.duration as u64).sum();
-            active.push((AUDIO_TRACK_ID, self.frag_audio_base_dts, a, false));
-            self.frag_audio_base_dts += dur_sum;
-        }
-        if !self.frag_mic.is_empty() {
-            let m = std::mem::take(&mut self.frag_mic);
-            let dur_sum: u64 = m.iter().map(|s| s.duration as u64).sum();
-            active.push((MIC_AUDIO_TRACK_ID, self.frag_mic_base_dts, m, false));
-            self.frag_mic_base_dts += dur_sum;
+        for idx in 0..3 {
+            if !self.frag_audio[idx].is_empty() {
+                let a = std::mem::take(&mut self.frag_audio[idx]);
+                let dur_sum: u64 = a.iter().map(|s| s.duration as u64).sum();
+                active.push((AUDIO_TRACK_ID + idx as u32, self.frag_audio_base_dts[idx], a, false));
+                self.frag_audio_base_dts[idx] += dur_sum;
+            }
         }
 
         // First pass: build `moof` with placeholder data_offsets = 0, recording exact patch positions.
@@ -719,8 +709,8 @@ mod tests {
         ];
         let tmp = std::env::temp_dir().join("pulse_fmp4_crash_test.mp4");
         let mut muxer =
-            FragmentedMp4Muxer::create(&tmp, 1280, 720, 60, VideoCodec::H264, &h264_params, 2)
-                .expect("create fmp4");
+            FragmentedMp4Muxer::create(&tmp, 1280, 720, 60, VideoCodec::H264, &h264_params, 3)
+                .expect("create fmp4 with 3 audio tracks");
         muxer
             .write_video(EncodedVideoPacket {
                 data: vec![0, 0, 0, 1, 0x65, 0x88, 0x84],
@@ -729,20 +719,18 @@ mod tests {
                 is_keyframe: true,
             })
             .unwrap();
-        muxer
-            .write_audio(&EncodedAudioPacket {
-                data: vec![0xDE, 0x04, 0x00, 0x26],
-                pts_48k: 0,
-                duration_48k: 1024,
-            })
-            .unwrap();
-        muxer
-            .write_mic_audio(&EncodedAudioPacket {
-                data: vec![0xDE, 0x04, 0x00, 0x26],
-                pts_48k: 0,
-                duration_48k: 1024,
-            })
-            .unwrap();
+        for track in 0..3 {
+            muxer
+                .write_audio_track(
+                    track,
+                    &EncodedAudioPacket {
+                        data: vec![0xDE, 0x04, 0x00, 0x26],
+                        pts_48k: 0,
+                        duration_48k: 1024,
+                    },
+                )
+                .unwrap();
+        }
         // Second IDR triggers automatic GOP fragment flush to disk BEFORE `finish()`!
         muxer
             .write_video(EncodedVideoPacket {

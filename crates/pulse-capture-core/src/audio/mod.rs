@@ -8,10 +8,15 @@ use std::collections::VecDeque;
 use crate::audio::aac::AAC_FRAME_SAMPLES;
 use crate::audio::wasapi::{AudioChunk, TARGET_CHANNELS, TARGET_SAMPLE_RATE};
 
+/// One synchronized 1024-sample AAC frame across 3 independent audio stems:
+/// `(pts_48k, system_or_game_pcm, discord_voice_pcm, mic_pcm)`.
+pub type TripleAudioFrame = (u64, Vec<f32>, Vec<f32>, Vec<f32>);
+
 /// Drift-locked 48 kHz stereo mixer that combines system loopback + microphone
 /// and guarantees continuous timeline progression even when WASAPI loopback is idle.
 pub struct DriftLockedAudioMixer {
     loopback_queue: VecDeque<f32>,
+    discord_queue: VecDeque<f32>,
     mic_queue: VecDeque<f32>,
     /// Total stereo sample-frames emitted to the AAC encoder so far.
     pub emitted_frames: u64,
@@ -20,9 +25,12 @@ pub struct DriftLockedAudioMixer {
     /// Peak observed absolute drift in milliseconds.
     pub max_abs_drift_ms: f64,
     pub loopback_gain: f32,
+    pub discord_gain: f32,
     pub mic_gain: f32,
     /// If true, mic audio is captured/mixed.
     pub mic_enabled: bool,
+    /// If true, separate Discord/Voice chat audio is captured.
+    pub discord_enabled: bool,
     /// If true, applies a smooth RMS noise gate (~ -42 dBFS) to suppress fan/keyboard hum.
     pub mic_noise_gate: bool,
     gate_gain: f32,
@@ -32,13 +40,16 @@ impl DriftLockedAudioMixer {
     pub fn new(mic_enabled: bool) -> Self {
         Self {
             loopback_queue: VecDeque::with_capacity(TARGET_SAMPLE_RATE as usize),
+            discord_queue: VecDeque::with_capacity(TARGET_SAMPLE_RATE as usize / 2),
             mic_queue: VecDeque::with_capacity(TARGET_SAMPLE_RATE as usize),
             emitted_frames: 0,
             drift_corrections: 0,
             max_abs_drift_ms: 0.0,
             loopback_gain: 1.0,
+            discord_gain: 1.0,
             mic_gain: 1.0,
             mic_enabled,
+            discord_enabled: false,
             mic_noise_gate: false,
             gate_gain: 1.0,
         }
@@ -47,6 +58,11 @@ impl DriftLockedAudioMixer {
     pub fn set_gains(&mut self, loopback_gain: f32, mic_gain: f32) {
         self.loopback_gain = loopback_gain.clamp(0.0, 2.0);
         self.mic_gain = mic_gain.clamp(0.0, 2.0);
+    }
+
+    pub fn set_discord(&mut self, enabled: bool, gain: f32) {
+        self.discord_enabled = enabled;
+        self.discord_gain = gain.clamp(0.0, 2.0);
     }
 
     pub fn set_mic_noise_gate(&mut self, enabled: bool) {
@@ -63,6 +79,18 @@ impl DriftLockedAudioMixer {
         self.loopback_queue.extend(chunk.samples);
         while self.loopback_queue.len() > max_floats {
             self.loopback_queue.pop_front();
+        }
+    }
+
+    /// Pushes a captured Discord/Voice-chat chunk into the voice ring.
+    pub fn push_discord(&mut self, chunk: AudioChunk) {
+        if !self.discord_enabled {
+            return;
+        }
+        let max_floats = (TARGET_SAMPLE_RATE as usize / 4) * TARGET_CHANNELS;
+        self.discord_queue.extend(chunk.samples);
+        while self.discord_queue.len() > max_floats {
+            self.discord_queue.pop_front();
         }
     }
 
@@ -102,9 +130,9 @@ impl DriftLockedAudioMixer {
         self.gate_gain
     }
 
-    /// Generates all 1024-sample AAC frames due up to `elapsed_hns` as separate synchronized
-    /// `(pts_48k, system_pcm, mic_pcm)` frames for multi-track MP4 recording.
-    pub fn drain_due_split_frames(&mut self, elapsed_hns: i64) -> Vec<(u64, Vec<f32>, Vec<f32>)> {
+    /// Generates all 1024-sample AAC frames due up to `elapsed_hns` as 3 synchronized streams:
+    /// `(pts_48k, system_or_game_pcm, discord_voice_pcm, mic_pcm)` for 3-track MP4 recording.
+    pub fn drain_due_triple_frames(&mut self, elapsed_hns: i64) -> Vec<TripleAudioFrame> {
         let expected_frames =
             ((elapsed_hns.max(0) as u128 * TARGET_SAMPLE_RATE as u128) / 10_000_000u128) as u64;
 
@@ -124,6 +152,11 @@ impl DriftLockedAudioMixer {
                 let _ = self.loopback_queue.pop_front();
                 self.drift_corrections += 1;
             }
+            let disc_buffered_frames = self.discord_queue.len() / TARGET_CHANNELS;
+            if disc_buffered_frames > (AAC_FRAME_SAMPLES * 4) {
+                let _ = self.discord_queue.pop_front();
+                let _ = self.discord_queue.pop_front();
+            }
             let mic_buffered_frames = self.mic_queue.len() / TARGET_CHANNELS;
             if mic_buffered_frames > (AAC_FRAME_SAMPLES * 4) {
                 let _ = self.mic_queue.pop_front();
@@ -131,12 +164,23 @@ impl DriftLockedAudioMixer {
             }
 
             let mut sys_pcm = Vec::with_capacity(AAC_FRAME_SAMPLES * TARGET_CHANNELS);
+            let mut disc_pcm = Vec::with_capacity(AAC_FRAME_SAMPLES * TARGET_CHANNELS);
             let mut mic_raw = Vec::with_capacity(AAC_FRAME_SAMPLES * TARGET_CHANNELS);
             for _ in 0..AAC_FRAME_SAMPLES {
                 let lb_l = self.loopback_queue.pop_front().unwrap_or(0.0);
                 let lb_r = self.loopback_queue.pop_front().unwrap_or(0.0);
                 sys_pcm.push((lb_l * self.loopback_gain).clamp(-1.0, 1.0));
                 sys_pcm.push((lb_r * self.loopback_gain).clamp(-1.0, 1.0));
+
+                if self.discord_enabled {
+                    let dl = self.discord_queue.pop_front().unwrap_or(0.0);
+                    let dr = self.discord_queue.pop_front().unwrap_or(0.0);
+                    disc_pcm.push((dl * self.discord_gain).clamp(-1.0, 1.0));
+                    disc_pcm.push((dr * self.discord_gain).clamp(-1.0, 1.0));
+                } else {
+                    disc_pcm.push(0.0);
+                    disc_pcm.push(0.0);
+                }
 
                 if self.mic_enabled {
                     let ml = self.mic_queue.pop_front().unwrap_or(0.0);
@@ -157,10 +201,19 @@ impl DriftLockedAudioMixer {
 
             let pts_48k = self.emitted_frames;
             self.emitted_frames += AAC_FRAME_SAMPLES as u64;
-            frames_out.push((pts_48k, sys_pcm, mic_raw));
+            frames_out.push((pts_48k, sys_pcm, disc_pcm, mic_raw));
         }
 
         frames_out
+    }
+
+    /// Generates all 1024-sample AAC frames due up to `elapsed_hns` as separate synchronized
+    /// `(pts_48k, system_pcm, mic_pcm)` frames for 2-track MP4 recording.
+    pub fn drain_due_split_frames(&mut self, elapsed_hns: i64) -> Vec<(u64, Vec<f32>, Vec<f32>)> {
+        self.drain_due_triple_frames(elapsed_hns)
+            .into_iter()
+            .map(|(pts, sys, _disc, mic)| (pts, sys, mic))
+            .collect()
     }
 
     /// Generates all 1024-sample AAC frames due up to `elapsed_hns` on the master QPC clock,

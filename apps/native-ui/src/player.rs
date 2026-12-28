@@ -203,44 +203,46 @@ pub fn extract_mp4_thumbnail_native(path: &str, max_w: u32) -> Option<(usize, us
             return None;
         }
 
-        // Seek slightly into the clip (0.2s) if possible for a richer thumbnail.
-        let _ = seek_reader_hns(&reader, 2_000_000);
+        // Try 0.2s first for a richer thumbnail, then fall back to 0.0s for short/single-GOP clips.
+        for seek_hns in [2_000_000i64, 0i64] {
+            let _ = seek_reader_hns(&reader, seek_hns);
 
-        for _ in 0..8 {
-            let mut flags = 0u32;
-            let mut ts = 0i64;
-            let mut sample = None;
-            let ok = unsafe {
-                reader.ReadSample(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    Some(&mut ts),
-                    Some(&mut sample),
-                )
-            }
-            .is_ok();
-            if !ok {
-                break;
-            }
-            if let Some(smp) = sample
-                && let Some(rgba) = sample_rgb32_to_rgba(&smp, src_w, src_h, stride)
-            {
-                let img = image::RgbaImage::from_raw(src_w, src_h, rgba)?;
-                let target_h = ((src_h as f64 * max_w as f64) / src_w.max(1) as f64)
-                    .round()
-                    .max(1.0) as u32;
-                let thumb = image::imageops::resize(
-                    &img,
-                    max_w.min(src_w),
-                    target_h.min(src_h),
-                    image::imageops::FilterType::Triangle,
-                );
-                return Some((thumb.width() as usize, thumb.height() as usize, thumb.into_raw()));
-            }
-            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                break;
+            for _ in 0..8 {
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample = None;
+                let ok = unsafe {
+                    reader.ReadSample(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        0,
+                        None,
+                        Some(&mut flags),
+                        Some(&mut ts),
+                        Some(&mut sample),
+                    )
+                }
+                .is_ok();
+                if !ok {
+                    break;
+                }
+                if let Some(smp) = sample
+                    && let Some(rgba) = sample_rgb32_to_rgba(&smp, src_w, src_h, stride)
+                {
+                    let img = image::RgbaImage::from_raw(src_w, src_h, rgba)?;
+                    let target_h = ((src_h as f64 * max_w as f64) / src_w.max(1) as f64)
+                        .round()
+                        .max(1.0) as u32;
+                    let thumb = image::imageops::resize(
+                        &img,
+                        max_w.min(src_w),
+                        target_h.min(src_h),
+                        image::imageops::FilterType::Triangle,
+                    );
+                    return Some((thumb.width() as usize, thumb.height() as usize, thumb.into_raw()));
+                }
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    break;
+                }
             }
         }
         None

@@ -24,6 +24,12 @@ pub struct HotkeySettings {
     pub save_replay: String,
     pub screenshot: String,
     pub toggle_overlay: String,
+    #[serde(default = "default_bookmark_hotkey")]
+    pub bookmark: String,
+}
+
+fn default_bookmark_hotkey() -> String {
+    "Alt+M".into()
 }
 
 impl Default for HotkeySettings {
@@ -33,6 +39,7 @@ impl Default for HotkeySettings {
             save_replay: "Alt+F10".into(),
             screenshot: "Alt+F1".into(),
             toggle_overlay: "Alt+Z".into(),
+            bookmark: "Alt+M".into(),
         }
     }
 }
@@ -98,6 +105,16 @@ pub struct AppSettings {
     pub crash_safe_fmp4: bool,
     #[serde(default)]
     pub game_audio_only: bool,
+    #[serde(default = "default_true")]
+    pub per_game_subfolders: bool,
+    #[serde(default)]
+    pub max_storage_gb: u32,
+    #[serde(default)]
+    pub favorite_clips: Vec<String>,
+    #[serde(default)]
+    pub discord_audio_track: bool,
+    #[serde(default = "default_volume_pct")]
+    pub discord_volume_pct: u32,
 }
 
 fn default_true() -> bool {
@@ -171,6 +188,11 @@ impl Default for AppSettings {
             video_codec: "h264".into(),
             crash_safe_fmp4: true,
             game_audio_only: false,
+            per_game_subfolders: true,
+            max_storage_gb: 0,
+            favorite_clips: Vec::new(),
+            discord_audio_track: false,
+            discord_volume_pct: 100,
         }
     }
 }
@@ -190,6 +212,8 @@ impl AppSettings {
         self.replay_seconds = self.replay_seconds.clamp(30, 1200);
         self.system_volume_pct = self.system_volume_pct.min(200);
         self.mic_volume_pct = self.mic_volume_pct.min(200);
+        self.discord_volume_pct = self.discord_volume_pct.min(200);
+        self.max_storage_gb = self.max_storage_gb.min(2000);
         if !matches!(self.resolution.as_str(), "Native" | "1080p" | "720p") {
             self.resolution = def.resolution;
         }

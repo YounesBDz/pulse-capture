@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod clipboard;
 mod fps_etw;
 mod game_detect;
 mod hotkeys;
@@ -27,6 +28,7 @@ use icons::{Icon, paint_icon};
 use player::{InAppVideoPlayer, extract_mp4_thumbnail_native};
 use pulse_capture_core::audio::wasapi::{AudioDeviceInfo, enumerate_audio_devices};
 use pulse_capture_core::capture::{self, CaptureSources};
+use pulse_capture_core::compress::compress_mp4_for_discord;
 use pulse_capture_core::engine::RecordingEngine;
 use pulse_capture_core::gallery::{self, ClipItem};
 use pulse_capture_core::settings::{self, AppSettings};
@@ -100,11 +102,17 @@ struct PulseNativeApp {
     nav: NavTab,
     settings_tab: SettingsTab,
     gallery_filter: GalleryFilter,
+    gallery_game_filter: Option<String>,
+    gallery_favorites_only: bool,
     gallery_search: String,
     preview_clip: Option<ClipItem>,
+    preview_markers: Vec<f64>,
     video_player: Option<InAppVideoPlayer>,
     trim_start: f64,
     trim_end: f64,
+    discord_export_running: bool,
+    discord_export_tx: Sender<Result<PathBuf, String>>,
+    discord_export_rx: Receiver<Result<PathBuf, String>>,
     output_audio_devices: Vec<AudioDeviceInfo>,
     mic_audio_devices: Vec<AudioDeviceInfo>,
     renaming_path: Option<String>,
@@ -236,6 +244,7 @@ impl PulseNativeApp {
 
         let (thumb_tx, thumb_rx) = crossbeam_channel::unbounded();
         let (test_rec_tx, test_rec_rx) = crossbeam_channel::unbounded();
+        let (discord_export_tx, discord_export_rx) = crossbeam_channel::unbounded();
         let (startup_tx, startup_rx) = crossbeam_channel::unbounded();
         let show_first_run = !settings.first_run_complete;
 
@@ -311,11 +320,17 @@ impl PulseNativeApp {
             nav: NavTab::Home,
             settings_tab: SettingsTab::Video,
             gallery_filter: GalleryFilter::All,
+            gallery_game_filter: None,
+            gallery_favorites_only: false,
             gallery_search: String::new(),
             preview_clip: None,
+            preview_markers: Vec::new(),
             video_player: None,
             trim_start: 0.0,
             trim_end: 0.0,
+            discord_export_running: false,
+            discord_export_tx,
+            discord_export_rx,
             output_audio_devices: Vec::new(),
             mic_audio_devices: Vec::new(),
             renaming_path: None,
@@ -653,6 +668,7 @@ impl PulseNativeApp {
         let dur = clip.duration_sec.unwrap_or(10.0).max(0.1);
         self.trim_start = 0.0;
         self.trim_end = dur;
+        self.preview_markers = gallery::load_markers(&PathBuf::from(&clip.path));
         self.video_player = if clip.kind == "video" {
             Some(InAppVideoPlayer::open(clip.path.clone(), dur))
         } else {
@@ -664,7 +680,95 @@ impl PulseNativeApp {
 
     fn close_preview(&mut self) {
         self.preview_clip = None;
+        self.preview_markers.clear();
         self.video_player = None;
+    }
+
+    fn is_clip_favorite(&self, path: &str) -> bool {
+        self.settings
+            .favorite_clips
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(path))
+    }
+
+    fn toggle_clip_favorite(&mut self, path: &str, p: Palette) {
+        if let Some(pos) = self
+            .settings
+            .favorite_clips
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(path))
+        {
+            self.settings.favorite_clips.remove(pos);
+            self.save_settings();
+            self.push_toast("Removed from Favorites", file_name_only(path), p.muted);
+        } else {
+            self.settings.favorite_clips.push(path.to_string());
+            self.save_settings();
+            self.push_toast(
+                "★ Saved to Favorites",
+                format!("{} (protected from storage auto-cap)", file_name_only(path)),
+                p.warning,
+            );
+        }
+    }
+
+    fn copy_clip_to_clipboard(&mut self, path: &str, p: Palette) {
+        match clipboard::copy_file_to_clipboard(&PathBuf::from(path)) {
+            Ok(()) => {
+                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                self.push_toast(
+                    "Copied to Clipboard",
+                    format!("Press Ctrl+V in Discord or Explorer ({})", file_name_only(path)),
+                    p.success,
+                );
+            }
+            Err(e) => self.push_toast("Clipboard copy failed", e, p.recording),
+        }
+    }
+
+    fn start_discord_export(&mut self, path: String, p: Palette) {
+        if self.discord_export_running {
+            self.push_toast(
+                "Compression already running",
+                "Wait for the current Discord export to finish",
+                p.warning,
+            );
+            return;
+        }
+        self.discord_export_running = true;
+        self.push_toast(
+            "Compressing for Discord (<10 MB)...",
+            file_name_only(&path),
+            p.accent,
+        );
+        let tx = self.discord_export_tx.clone();
+        let ctx = self.egui_ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("pulse-discord-compress".into())
+            .spawn(move || {
+                let res = compress_mp4_for_discord(&PathBuf::from(&path), 9.2)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            });
+    }
+
+    fn add_bookmark_now(&mut self, p: Palette) {
+        match self.engine.add_bookmark() {
+            Ok(t) => {
+                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                let ts = format_duration(t);
+                self.flash_overlay_banner(format!("★ Bookmark {ts}"), 2200);
+                self.push_toast(
+                    "★ Highlight Bookmark Added",
+                    format!("Marked at {ts} — saved with this clip"),
+                    p.warning,
+                );
+            }
+            Err(e) => {
+                self.push_toast("Bookmark unavailable", e.to_string(), p.warning);
+            }
+        }
     }
 
     fn push_toast(&mut self, title: impl Into<String>, detail: impl Into<String>, color: Color32) {
@@ -927,6 +1031,7 @@ impl PulseNativeApp {
                 HotkeyAction::ToggleRecord => self.toggle_record(p),
                 HotkeyAction::SaveReplay => self.save_replay_now(p),
                 HotkeyAction::Screenshot => self.take_screenshot_now(p),
+                HotkeyAction::AddBookmark => self.add_bookmark_now(p),
                 HotkeyAction::ToggleOverlay => {
                     self.overlay_pinned = !self.overlay_pinned;
                     self.overlay_flash_until = None;
@@ -1313,6 +1418,38 @@ impl eframe::App for PulseNativeApp {
             self.refresh_clips();
         }
 
+        // Drain background Discord <10 MB compression results
+        while let Ok(res) = self.discord_export_rx.try_recv() {
+            self.discord_export_running = false;
+            match res {
+                Ok(out_path) => {
+                    self.refresh_clips();
+                    let size_str = std::fs::metadata(&out_path)
+                        .map(|m| format_bytes(m.len()))
+                        .unwrap_or_default();
+                    let copied = clipboard::copy_file_to_clipboard(&out_path).is_ok();
+                    sound::play_cue(sound::SoundCue::ReplaySaved, self.settings.notification_sounds);
+                    self.push_toast(
+                        if copied {
+                            "Discord <10 MB Ready — Copied!"
+                        } else {
+                            "Discord <10 MB Ready"
+                        },
+                        format!(
+                            "{} ({}){}",
+                            file_name_only(&out_path.to_string_lossy()),
+                            size_str,
+                            if copied { " • Press Ctrl+V in Discord" } else { "" }
+                        ),
+                        p.success,
+                    );
+                }
+                Err(e) => {
+                    self.push_toast("Discord compress failed", e, p.recording);
+                }
+            }
+        }
+
         self.process_tray_events(&ctx, p);
         self.process_global_hotkeys(p);
         self.poll_telemetry();
@@ -1329,7 +1466,8 @@ impl eframe::App for PulseNativeApp {
                 || self.telemetry.replay_active
                 || self.video_player.as_ref().is_some_and(|vp| vp.playing)
                 || self.toast.is_some()
-                || self.test_rec_running;
+                || self.test_rec_running
+                || self.discord_export_running;
             let repaint_ms = if actively_animating {
                 33
             } else if self.nav == NavTab::Home {
@@ -1742,6 +1880,8 @@ impl eframe::App for PulseNativeApp {
 
                             // Video Player Controls Bar (native Media Foundation + WASAPI audio + lossless trimmer)
                             let mut trim_request: Option<(String, f64, f64)> = None;
+                            let mut copy_request: Option<String> = None;
+                            let mut discord_request: Option<String> = None;
                             if let Some(ref mut vp) = self.video_player {
                                 ui.horizontal(|ui| {
                                     if icon_chip_button(
@@ -1786,12 +1926,39 @@ impl eframe::App for PulseNativeApp {
                                     );
                                 });
 
+                                if !self.preview_markers.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new("Bookmarks:")
+                                                .size(11.5)
+                                                .strong()
+                                                .color(p.warning),
+                                        );
+                                        for &m in &self.preview_markers {
+                                            if ui
+                                                .small_button(
+                                                    RichText::new(format!(
+                                                        "★ {}",
+                                                        format_duration(m)
+                                                    ))
+                                                    .color(p.warning),
+                                                )
+                                                .on_hover_text("Jump playhead to this highlight bookmark")
+                                                .clicked()
+                                            {
+                                                vp.seek(m.clamp(0.0, vp.duration_sec));
+                                            }
+                                        }
+                                    });
+                                }
+
                                 ui.add_space(6.0);
                                 let dur = vp.duration_sec.max(0.2);
                                 self.trim_end = self.trim_end.clamp(0.2, dur);
                                 self.trim_start =
                                     self.trim_start.clamp(0.0, (self.trim_end - 0.2).max(0.0));
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("Trim:").size(12.0).color(p.muted));
                                     ui.add(
                                         egui::DragValue::new(&mut self.trim_start)
@@ -1816,8 +1983,18 @@ impl eframe::App for PulseNativeApp {
                                             vp.current_sec.max((self.trim_start + 0.2).min(dur));
                                     }
                                     if ui
+                                        .small_button("±10s")
+                                        .on_hover_text("Set trim range to ±10s around playhead")
+                                        .clicked()
+                                    {
+                                        self.trim_start = (vp.current_sec - 10.0).max(0.0);
+                                        self.trim_end = (vp.current_sec + 10.0)
+                                            .min(dur)
+                                            .max((self.trim_start + 0.2).min(dur));
+                                    }
+                                    if ui
                                         .small_button(
-                                            RichText::new("Save Trimmed Copy")
+                                            RichText::new("Save Trim")
                                                 .strong()
                                                 .color(p.accent),
                                         )
@@ -1829,17 +2006,58 @@ impl eframe::App for PulseNativeApp {
                                             self.trim_end,
                                         ));
                                     }
+                                    if ui
+                                        .small_button("Copy File")
+                                        .on_hover_text("Copy MP4 to Windows clipboard (Ctrl+V in Discord)")
+                                        .clicked()
+                                    {
+                                        copy_request = Some(clip.path.clone());
+                                    }
+                                    let disc_btn = ui
+                                        .add_enabled(
+                                            !self.discord_export_running,
+                                            egui::Button::new(
+                                                RichText::new(if self.discord_export_running {
+                                                    "Compressing..."
+                                                } else {
+                                                    "Discord <10MB"
+                                                })
+                                                .strong()
+                                                .color(p.success),
+                                            )
+                                            .small(),
+                                        )
+                                        .on_hover_text(
+                                            "Compress natively under 10 MB for Discord & auto-copy to clipboard",
+                                        );
+                                    if disc_btn.clicked() {
+                                        discord_request = Some(clip.path.clone());
+                                    }
                                 });
                             } else {
-                                let meta = format!(
-                                    "{}{}",
-                                    format_bytes(clip.size_bytes),
-                                    clip.width
-                                        .zip(clip.height)
-                                        .map(|(w, h)| format!(" • {w}×{h}"))
-                                        .unwrap_or_default()
-                                );
-                                ui.label(RichText::new(meta).size(12.0).color(p.muted));
+                                ui.horizontal(|ui| {
+                                    let meta = format!(
+                                        "{}{}",
+                                        format_bytes(clip.size_bytes),
+                                        clip.width
+                                            .zip(clip.height)
+                                            .map(|(w, h)| format!(" • {w}×{h}"))
+                                            .unwrap_or_default()
+                                    );
+                                    ui.label(RichText::new(meta).size(12.0).color(p.muted));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("Copy File")
+                                                .on_hover_text("Copy screenshot to clipboard (Ctrl+V)")
+                                                .clicked()
+                                            {
+                                                copy_request = Some(clip.path.clone());
+                                            }
+                                        },
+                                    );
+                                });
                             }
                             if let Some((path, s, e)) = trim_request {
                                 match trim_mp4_lossless(&PathBuf::from(&path), s, e) {
@@ -1855,6 +2073,12 @@ impl eframe::App for PulseNativeApp {
                                         self.push_toast("Trim failed", err.to_string(), p.recording);
                                     }
                                 }
+                            }
+                            if let Some(cp) = copy_request {
+                                self.copy_clip_to_clipboard(&cp, p);
+                            }
+                            if let Some(dp) = discord_request {
+                                self.start_discord_export(dp, p);
                             }
                         });
                 });
@@ -2143,6 +2367,29 @@ impl PulseNativeApp {
                         .clicked()
                         {
                             self.take_screenshot_now(p);
+                        }
+
+                        if self.telemetry.recording || rep_on {
+                            let bm_tip = format!(
+                                "Drop a highlight bookmark pin on the timeline ({})",
+                                self.settings.hotkeys.bookmark
+                            );
+                            if studio_button(
+                                ui,
+                                "hero_bookmark",
+                                Icon::Overlay,
+                                "★ Bookmark",
+                                p.warning,
+                                false,
+                                122.0,
+                                38.0,
+                                p,
+                                &bm_tip,
+                            )
+                            .clicked()
+                            {
+                                self.add_bookmark_now(p);
+                            }
                         }
                     });
                 });
@@ -2466,19 +2713,68 @@ impl PulseNativeApp {
     }
 
     fn render_gallery(&mut self, ui: &mut egui::Ui, p: Palette) {
-        ui.horizontal(|ui| {
+        let mut game_folders: Vec<String> = self
+            .clips
+            .iter()
+            .filter_map(|c| c.game_folder.clone())
+            .collect();
+        game_folders.sort();
+        game_folders.dedup();
+        if let Some(ref sel) = self.gallery_game_filter
+            && !game_folders.iter().any(|g| g == sel)
+        {
+            self.gallery_game_filter = None;
+        }
+
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.gallery_search)
                     .hint_text("Search recordings and screenshots...")
-                    .desired_width(280.0),
+                    .desired_width(230.0),
             );
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             for (f, lbl) in [
                 (GalleryFilter::All, "All"),
                 (GalleryFilter::Video, "Videos"),
                 (GalleryFilter::Screenshot, "Screenshots"),
             ] {
                 ui.selectable_value(&mut self.gallery_filter, f, lbl);
+            }
+            ui.add_space(6.0);
+            if !game_folders.is_empty() {
+                let sel_label = self
+                    .gallery_game_filter
+                    .as_deref()
+                    .unwrap_or("All Games");
+                egui::ComboBox::from_id_salt("gallery_game_filter")
+                    .width(145.0)
+                    .selected_text(sel_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(self.gallery_game_filter.is_none(), "All Games")
+                            .clicked()
+                        {
+                            self.gallery_game_filter = None;
+                        }
+                        for gf in &game_folders {
+                            let active = self.gallery_game_filter.as_deref() == Some(gf.as_str());
+                            if ui.selectable_label(active, gf).clicked() {
+                                self.gallery_game_filter = Some(gf.clone());
+                            }
+                        }
+                    });
+            }
+            let fav_lbl = if self.gallery_favorites_only {
+                RichText::new("★ Favorites").strong().color(p.warning)
+            } else {
+                RichText::new("☆ Favorites").color(p.muted)
+            };
+            if ui
+                .selectable_label(self.gallery_favorites_only, fav_lbl)
+                .on_hover_text("Filter to starred favorite clips (protected from storage auto-cap)")
+                .clicked()
+            {
+                self.gallery_favorites_only = !self.gallery_favorites_only;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
@@ -2491,6 +2787,18 @@ impl PulseNativeApp {
             });
         });
 
+        if self.discord_export_running {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Compressing clip for Discord (<10 MB) in background...")
+                        .size(12.5)
+                        .color(p.accent),
+                );
+            });
+        }
+
         ui.add_space(14.0);
 
         let needle = self.gallery_search.trim().to_ascii_lowercase();
@@ -2502,7 +2810,19 @@ impl PulseNativeApp {
                 GalleryFilter::Video => c.kind == "video",
                 GalleryFilter::Screenshot => c.kind == "screenshot",
             })
-            .filter(|c| needle.is_empty() || c.name.to_ascii_lowercase().contains(&needle))
+            .filter(|c| {
+                self.gallery_game_filter
+                    .as_deref()
+                    .is_none_or(|gf| c.game_folder.as_deref() == Some(gf))
+            })
+            .filter(|c| !self.gallery_favorites_only || self.is_clip_favorite(&c.path))
+            .filter(|c| {
+                needle.is_empty()
+                    || c.name.to_ascii_lowercase().contains(&needle)
+                    || c.game_folder
+                        .as_deref()
+                        .is_some_and(|g| g.to_ascii_lowercase().contains(&needle))
+            })
             .cloned()
             .collect();
 
@@ -2524,6 +2844,9 @@ impl PulseNativeApp {
 
         let mut delete_target: Option<String> = None;
         let mut commit_rename: Option<(String, String)> = None;
+        let mut toggle_fav_target: Option<String> = None;
+        let mut copy_target: Option<String> = None;
+        let mut discord_target: Option<String> = None;
 
         for row in filtered.chunks(3) {
             ui.columns(3, |cols| {
@@ -2554,6 +2877,7 @@ impl PulseNativeApp {
                         }
 
                         ui.add_space(8.0);
+                        let is_fav = self.is_clip_favorite(&clip.path);
                         if self.renaming_path.as_deref() == Some(clip.path.as_str()) {
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -2568,16 +2892,37 @@ impl PulseNativeApp {
                                 }
                             });
                         } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&clip.name).strong().size(13.0).color(p.text),
-                                )
-                                .truncate(),
-                            );
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .small_button(if is_fav {
+                                        RichText::new("★").color(p.warning)
+                                    } else {
+                                        RichText::new("☆").color(p.muted)
+                                    })
+                                    .on_hover_text(if is_fav {
+                                        "Starred Favorite (protected from storage auto-cap)"
+                                    } else {
+                                        "Star as Favorite to protect from storage auto-cap"
+                                    })
+                                    .clicked()
+                                {
+                                    toggle_fav_target = Some(clip.path.clone());
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&clip.name).strong().size(13.0).color(p.text),
+                                    )
+                                    .truncate(),
+                                );
+                            });
                         }
 
                         let meta = format!(
-                            "{}{}{}",
+                            "{}{}{}{}{}",
+                            clip.game_folder
+                                .as_deref()
+                                .map(|g| format!("{g} • "))
+                                .unwrap_or_default(),
                             format_bytes(clip.size_bytes),
                             clip.duration_sec
                                 .map(|d| format!(" • {}", format_duration(d)))
@@ -2585,49 +2930,74 @@ impl PulseNativeApp {
                             clip.width
                                 .zip(clip.height)
                                 .map(|(w, h)| format!(" • {w}×{h}"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            if clip.marker_count > 0 {
+                                format!(" • ★{}", clip.marker_count)
+                            } else {
+                                String::new()
+                            }
                         );
                         ui.label(RichText::new(meta).size(11.5).color(p.muted));
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.small_button("▶ Preview").clicked() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.small_button("▶").on_hover_text("Play & Trim").clicked() {
                                 self.open_preview(clip.clone());
                             }
-                            if ui.small_button("External").clicked() {
+                            if ui
+                                .small_button("Copy")
+                                .on_hover_text("Copy file to clipboard (Ctrl+V in Discord)")
+                                .clicked()
+                            {
+                                copy_target = Some(clip.path.clone());
+                            }
+                            if clip.kind == "video"
+                                && ui
+                                    .add_enabled(
+                                        !self.discord_export_running,
+                                        egui::Button::new(
+                                            RichText::new("<10MB").color(p.success),
+                                        )
+                                        .small(),
+                                    )
+                                    .on_hover_text("Compress under 10 MB for Discord & auto-copy")
+                                    .clicked()
+                            {
+                                discord_target = Some(clip.path.clone());
+                            }
+                            if ui.small_button("Ext").on_hover_text("Open in Windows").clicked() {
                                 open_with_explorer(&clip.path);
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let confirming =
-                                    self.confirm_delete_path.as_deref() == Some(clip.path.as_str());
-                                if confirming {
-                                    if ui
-                                        .small_button(RichText::new("Confirm?").strong().color(p.recording))
-                                        .clicked()
-                                    {
-                                        delete_target = Some(clip.path.clone());
-                                        self.confirm_delete_path = None;
-                                    }
-                                    if ui.small_button("Cancel").clicked() {
-                                        self.confirm_delete_path = None;
-                                    }
-                                } else {
-                                    if ui
-                                        .small_button(RichText::new("Delete").color(p.recording))
-                                        .clicked()
-                                    {
-                                        self.confirm_delete_path = Some(clip.path.clone());
-                                    }
-                                    if ui.small_button("Rename").clicked() {
-                                        self.confirm_delete_path = None;
-                                        self.renaming_path = Some(clip.path.clone());
-                                        self.rename_buf = clip
-                                            .name
-                                            .rsplit_once('.')
-                                            .map(|(s, _)| s.to_string())
-                                            .unwrap_or_else(|| clip.name.clone());
-                                    }
+                            let confirming =
+                                self.confirm_delete_path.as_deref() == Some(clip.path.as_str());
+                            if confirming {
+                                if ui
+                                    .small_button(RichText::new("Confirm?").strong().color(p.recording))
+                                    .clicked()
+                                {
+                                    delete_target = Some(clip.path.clone());
+                                    self.confirm_delete_path = None;
                                 }
-                            });
+                                if ui.small_button("Cancel").clicked() {
+                                    self.confirm_delete_path = None;
+                                }
+                            } else {
+                                if ui.small_button("Rename").clicked() {
+                                    self.confirm_delete_path = None;
+                                    self.renaming_path = Some(clip.path.clone());
+                                    self.rename_buf = clip
+                                        .name
+                                        .rsplit_once('.')
+                                        .map(|(s, _)| s.to_string())
+                                        .unwrap_or_else(|| clip.name.clone());
+                                }
+                                if ui
+                                    .small_button(RichText::new("Del").color(p.recording))
+                                    .on_hover_text("Delete clip")
+                                    .clicked()
+                                {
+                                    self.confirm_delete_path = Some(clip.path.clone());
+                                }
+                            }
                         });
                     });
                 }
@@ -2635,9 +3005,28 @@ impl PulseNativeApp {
             ui.add_space(10.0);
         }
 
+        if let Some(fav_p) = toggle_fav_target {
+            self.toggle_clip_favorite(&fav_p, p);
+        }
+        if let Some(cp) = copy_target {
+            self.copy_clip_to_clipboard(&cp, p);
+        }
+        if let Some(dp) = discord_target {
+            self.start_discord_export(dp, p);
+        }
         if let Some((old_p, new_stem)) = commit_rename {
-            match gallery::rename_clip(&PathBuf::from(old_p), &new_stem) {
-                Ok(_) => {
+            match gallery::rename_clip(&PathBuf::from(&old_p), &new_stem) {
+                Ok(new_path) => {
+                    if let Some(pos) = self
+                        .settings
+                        .favorite_clips
+                        .iter()
+                        .position(|f| f.eq_ignore_ascii_case(&old_p))
+                    {
+                        self.settings.favorite_clips[pos] =
+                            new_path.to_string_lossy().into_owned();
+                        self.save_settings();
+                    }
                     self.renaming_path = None;
                     self.refresh_clips();
                     self.push_toast("Clip renamed", new_stem, p.success);
@@ -2656,6 +3045,10 @@ impl PulseNativeApp {
             match gallery::delete_clip(&PathBuf::from(&del_p)) {
                 Ok(()) => {
                     self.thumbs.remove(&del_p);
+                    self.settings
+                        .favorite_clips
+                        .retain(|f| !f.eq_ignore_ascii_case(&del_p));
+                    self.save_settings();
                     self.refresh_clips();
                     self.push_toast("Clip deleted", file_name_only(&del_p), p.accent);
                 }
@@ -3028,16 +3421,41 @@ impl PulseNativeApp {
                     changed |= ui
                         .checkbox(
                             &mut self.settings.separate_audio_tracks,
-                            "Separate Audio Tracks (Track 1: System/Game, Track 2: Microphone)",
+                            "Separate Audio Tracks (Track 1: System/Game, Track 2: Discord/Voice, Track 3: Mic)",
                         )
                         .changed();
                     ui.label(
                         RichText::new(
-                            "Saves Game and Mic as two independent 48 kHz AAC tracks in the MP4 for DaVinci Resolve, Premiere, or CapCut.",
+                            "Saves Game, Discord/Voice, and Mic as independent 48 kHz AAC tracks in the MP4 for DaVinci Resolve, Premiere, or CapCut.",
                         )
                         .size(11.5)
                         .color(p.muted),
                     );
+                    ui.add_space(8.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.discord_audio_track,
+                            "Capture Discord / Voice Chat on Separate Track (Discord, Vesktop, TeamSpeak)",
+                        )
+                        .changed();
+                    if self.settings.discord_audio_track {
+                        ui.add_space(4.0);
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut self.settings.discord_volume_pct, 0..=200)
+                                    .step_by(5.0)
+                                    .suffix("%")
+                                    .text("Discord / Voice Volume"),
+                            )
+                            .changed();
+                        ui.label(
+                            RichText::new(
+                                "Uses Windows Per-App WASAPI Process Loopback — mute teammates in your editor without losing game sound.",
+                            )
+                            .size(11.5)
+                            .color(p.muted),
+                        );
+                    }
                     ui.add_space(8.0);
                     changed |= ui
                         .checkbox(
@@ -3064,6 +3482,7 @@ impl PulseNativeApp {
                         ("Start / Stop Recording", &mut self.settings.hotkeys.toggle_record),
                         ("Save Instant Replay", &mut self.settings.hotkeys.save_replay),
                         ("Take Screenshot", &mut self.settings.hotkeys.screenshot),
+                        ("Add Highlight Bookmark", &mut self.settings.hotkeys.bookmark),
                         ("Toggle Overlay", &mut self.settings.hotkeys.toggle_overlay),
                     ] {
                         ui.horizontal(|ui| {
@@ -3126,6 +3545,38 @@ impl PulseNativeApp {
                     if dur_slider.drag_stopped() {
                         self.restart_replay_if_active(p);
                     }
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Clip Organization & Storage Cap").strong().color(p.text));
+                    ui.add_space(6.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.per_game_subfolders,
+                            "Organize clips in per-game subfolders (e.g. Valorant/Valorant_2026-04-19.mp4)",
+                        )
+                        .changed();
+                    ui.add_space(6.0);
+                    let cap_label = if self.settings.max_storage_gb == 0 {
+                        "Max Storage Auto-Cap (0 = Unlimited)".to_string()
+                    } else {
+                        format!("Max Storage Auto-Cap ({} GB)", self.settings.max_storage_gb)
+                    };
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.settings.max_storage_gb, 0..=500)
+                                .step_by(10.0)
+                                .suffix(" GB")
+                                .text(cap_label),
+                        )
+                        .changed();
+                    ui.label(
+                        RichText::new(
+                            "Automatically deletes the oldest unstarred clips when the folder exceeds your cap. ★ Favorites are never deleted.",
+                        )
+                        .size(11.5)
+                        .color(p.muted),
+                    );
                     ui.add_space(14.0);
                     ui.separator();
                     ui.add_space(10.0);
@@ -3274,6 +3725,7 @@ impl PulseNativeApp {
                     ("Record", hk.toggle_record.as_str()),
                     ("Save Replay", hk.save_replay.as_str()),
                     ("Screenshot", hk.screenshot.as_str()),
+                    ("Bookmark", hk.bookmark.as_str()),
                     ("Overlay", hk.toggle_overlay.as_str()),
                 ]
                 .into_iter()

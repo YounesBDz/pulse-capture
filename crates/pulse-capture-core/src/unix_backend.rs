@@ -394,6 +394,18 @@ pub mod engine {
             self.counters.replay_active.load(Ordering::Relaxed)
         }
 
+        pub fn add_bookmark(&self) -> Result<f64> {
+            if self.is_recording() {
+                Ok(self.elapsed_sec())
+            } else if self.is_replay_active() {
+                Ok(self.replay_buffered_sec())
+            } else {
+                Err(CaptureError::Pipeline(
+                    "Start a recording or arm Instant Replay before adding a bookmark".into(),
+                ))
+            }
+        }
+
         pub fn replay_buffered_sec(&self) -> f64 {
             self.counters.replay_buffered_tenths.load(Ordering::Relaxed) as f64 / 10.0
         }

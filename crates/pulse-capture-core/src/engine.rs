@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tracing::{error, info, warn};
@@ -18,13 +18,16 @@ use windows_core::Interface;
 
 use crate::audio::DriftLockedAudioMixer;
 use crate::audio::aac::{AAC_BITRATE_BPS, MfAacEncoder};
-use crate::audio::wasapi::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, WasapiSource};
+use crate::audio::wasapi::{
+    TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, WasapiSource, find_voice_chat_pid,
+};
 use crate::capture::WgcCaptureSession;
 use crate::clock::MasterClock;
 use crate::d3d11::{D3d11Context, GpuTextureScaler, resolve_target_dimensions};
 use crate::encoder::{UniversalVideoEncoder, VideoCodec, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 use crate::fmp4::FragmentedMp4Muxer;
+use crate::gallery::{build_clip_output_path, enforce_storage_cap, save_markers};
 use crate::muxer::PulseMp4Muxer;
 use crate::replay::{ReplayRingBuffer, write_replay_snapshot};
 use crate::settings::AppSettings;
@@ -42,16 +45,14 @@ impl ActiveMuxer {
             Self::Fragmented(m) => m.write_video(pkt),
         }
     }
-    fn write_audio(&mut self, pkt: &crate::audio::aac::EncodedAudioPacket) -> Result<()> {
+    fn write_audio_track(
+        &mut self,
+        idx: usize,
+        pkt: &crate::audio::aac::EncodedAudioPacket,
+    ) -> Result<()> {
         match self {
-            Self::Standard(m) => m.write_audio(pkt),
-            Self::Fragmented(m) => m.write_audio(pkt),
-        }
-    }
-    fn write_mic_audio(&mut self, pkt: &crate::audio::aac::EncodedAudioPacket) -> Result<()> {
-        match self {
-            Self::Standard(m) => m.write_mic_audio(pkt),
-            Self::Fragmented(m) => m.write_mic_audio(pkt),
+            Self::Standard(m) => m.write_audio_track(idx, pkt),
+            Self::Fragmented(m) => m.write_audio_track(idx, pkt),
         }
     }
     fn finish(self, end_pts_90k: u64) -> Result<(u64, u64)> {
@@ -123,6 +124,8 @@ pub struct RecordingFinishInfo {
 struct ActiveSession {
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
+    bookmarks: Arc<Mutex<Vec<f64>>>,
+    settings_snapshot: AppSettings,
     handle: JoinHandle<Result<(PathBuf, SyncReport)>>,
     started_at: Instant,
 }
@@ -198,6 +201,33 @@ impl RecordingEngine {
         session.pause_flag.store(next, Ordering::Relaxed);
         self.counters.paused.store(next, Ordering::Relaxed);
         Ok(next)
+    }
+
+    /// Drops a Steam-style highlight bookmark at the current recording or replay timestamp.
+    pub fn add_bookmark(&self) -> Result<f64> {
+        if let Ok(guard) = self.active.lock()
+            && let Some(session) = guard.as_ref()
+        {
+            let tenths = self.counters.elapsed_tenths.load(Ordering::Relaxed);
+            let t = if tenths > 0 || self.is_paused() {
+                tenths as f64 / 10.0
+            } else {
+                session.started_at.elapsed().as_secs_f64()
+            };
+            if let Ok(mut bms) = session.bookmarks.lock() {
+                bms.push(t);
+            }
+            return Ok(t);
+        }
+        if let Ok(guard) = self.replay.lock()
+            && let Some(active) = guard.as_ref()
+            && let Ok(mut ring) = active.ring.lock()
+        {
+            return Ok(ring.push_bookmark_now());
+        }
+        Err(CaptureError::Pipeline(
+            "Start a recording or arm Instant Replay before adding a bookmark".into(),
+        ))
     }
 
     pub fn elapsed_sec(&self) -> f64 {
@@ -318,12 +348,25 @@ impl RecordingEngine {
         };
 
         let out_dir = settings.ensure_replay_dir()?;
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let out_path = out_dir.join(format!("PulseReplay_{ts_ms}.mp4"));
+        let game_title = if settings.capture_mode == "window" {
+            settings.window_title.as_deref()
+        } else {
+            None
+        };
+        let out_path = build_clip_output_path(
+            &out_dir,
+            game_title,
+            settings.per_game_subfolders,
+            "PulseReplay",
+            "mp4",
+        )?;
         let duration_sec = write_replay_snapshot(snapshot, &out_path)?;
+        let main_dir = PathBuf::from(&settings.output_dir);
+        let _ = enforce_storage_cap(
+            &[main_dir.as_path(), out_dir.as_path()],
+            settings.max_storage_gb,
+            &settings.favorite_clips,
+        );
 
         Ok(ReplaySaveInfo {
             output_path: out_path.to_string_lossy().into_owned(),
@@ -352,14 +395,22 @@ impl RecordingEngine {
         }
 
         let out_dir = settings.ensure_output_dir()?;
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let output_path = out_dir.join(format!("PulseCapture_{ts_ms}.mp4"));
+        let game_title = if settings.capture_mode == "window" {
+            settings.window_title.as_deref()
+        } else {
+            None
+        };
+        let output_path = build_clip_output_path(
+            &out_dir,
+            game_title,
+            settings.per_game_subfolders,
+            "PulseCapture",
+            "mp4",
+        )?;
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
+        let bookmarks = Arc::new(Mutex::new(Vec::<f64>::new()));
         let stop_clone = Arc::clone(&stop_flag);
         let pause_clone = Arc::clone(&pause_flag);
         let counters = Arc::clone(&self.counters);
@@ -383,6 +434,8 @@ impl RecordingEngine {
                 *guard = Some(ActiveSession {
                     stop_flag,
                     pause_flag,
+                    bookmarks,
+                    settings_snapshot: settings.clone(),
                     handle,
                     started_at: Instant::now(),
                 });
@@ -431,6 +484,19 @@ impl RecordingEngine {
 
         let (path, report) = joined?;
 
+        if let Ok(bms) = session.bookmarks.lock()
+            && !bms.is_empty()
+        {
+            let _ = save_markers(&path, &bms);
+        }
+        let main_dir = PathBuf::from(&session.settings_snapshot.output_dir);
+        let rep_dir = PathBuf::from(&session.settings_snapshot.replay_output_dir);
+        let _ = enforce_storage_cap(
+            &[main_dir.as_path(), rep_dir.as_path()],
+            session.settings_snapshot.max_storage_gb,
+            &session.settings_snapshot.favorite_clips,
+        );
+
         // Automatically re-arm Instant Replay if it was active before manual recording started.
         let replay_to_resume = self
             .resume_replay_after_rec
@@ -454,11 +520,18 @@ impl RecordingEngine {
     /// Captures a single lossless PNG screenshot of the configured capture target via WGC.
     pub fn take_screenshot(&self, settings: &AppSettings) -> Result<String> {
         let out_dir = settings.ensure_output_dir()?;
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let out_path = out_dir.join(format!("PulseScreenshot_{ts_ms}.png"));
+        let game_title = if settings.capture_mode == "window" {
+            settings.window_title.as_deref()
+        } else {
+            None
+        };
+        let out_path = build_clip_output_path(
+            &out_dir,
+            game_title,
+            settings.per_game_subfolders,
+            "PulseScreenshot",
+            "png",
+        )?;
 
         let path_clone = out_path.clone();
         let cfg = settings.clone();
@@ -554,8 +627,25 @@ fn run_recording_inner(
         let actual_codec = video_encoder.actual_codec();
         let sps_pps = video_encoder.parameter_sets()?;
 
-        let enable_audio = settings.audio_loopback || settings.audio_mic;
+        let enable_audio =
+            settings.audio_loopback || settings.audio_mic || settings.discord_audio_track;
         let loopback = start_system_or_game_audio(&settings);
+        let discord_cap = if settings.discord_audio_track {
+            find_voice_chat_pid().and_then(|pid| {
+                match WasapiCapture::start(WasapiSource::ProcessLoopback(pid)) {
+                    Ok(c) => {
+                        info!(pid, "Captured Discord/Voice Chat on separate audio track");
+                        Some(c)
+                    }
+                    Err(e) => {
+                        warn!(pid, error = %e, "Discord voice track unavailable");
+                        None
+                    }
+                }
+            })
+        } else {
+            None
+        };
         let mic = if settings.audio_mic {
             match WasapiCapture::start_with_device(
                 WasapiSource::Microphone,
@@ -570,7 +660,8 @@ fn run_recording_inner(
         } else {
             None
         };
-        let split_tracks =
+        let has_discord_track = discord_cap.is_some();
+        let split_mic_track =
             settings.separate_audio_tracks && settings.audio_loopback && settings.audio_mic;
         let aac_encoder = if enable_audio {
             Some(MfAacEncoder::new(
@@ -581,7 +672,7 @@ fn run_recording_inner(
         } else {
             None
         };
-        let mic_aac_encoder = if split_tracks {
+        let discord_aac_encoder = if has_discord_track && aac_encoder.is_some() {
             Some(MfAacEncoder::new(
                 TARGET_SAMPLE_RATE,
                 TARGET_CHANNELS as u32,
@@ -590,13 +681,18 @@ fn run_recording_inner(
         } else {
             None
         };
-        let audio_track_count = if split_tracks {
-            2
-        } else if enable_audio {
-            1
+        let mic_aac_encoder = if split_mic_track && aac_encoder.is_some() {
+            Some(MfAacEncoder::new(
+                TARGET_SAMPLE_RATE,
+                TARGET_CHANNELS as u32,
+                AAC_BITRATE_BPS,
+            )?)
         } else {
-            0
+            None
         };
+        let audio_track_count = (aac_encoder.is_some() as u8)
+            + (discord_aac_encoder.is_some() as u8)
+            + (mic_aac_encoder.is_some() as u8);
 
         let muxer = if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
             ActiveMuxer::Fragmented(Box::new(FragmentedMp4Muxer::create(
@@ -624,8 +720,10 @@ fn run_recording_inner(
             scaler,
             video_encoder,
             loopback,
+            discord_cap,
             mic,
             aac_encoder,
+            discord_aac_encoder,
             mic_aac_encoder,
             muxer,
         ))
@@ -636,8 +734,10 @@ fn run_recording_inner(
         scaler,
         mut video_encoder,
         mut loopback,
+        mut discord_cap,
         mut mic,
         mut aac_encoder,
+        mut discord_aac_encoder,
         mut mic_aac_encoder,
         mut muxer,
     ) = match init {
@@ -655,6 +755,10 @@ fn run_recording_inner(
     mixer.set_gains(
         settings.system_volume_pct as f32 / 100.0,
         settings.mic_volume_pct as f32 / 100.0,
+    );
+    mixer.set_discord(
+        discord_cap.is_some(),
+        settings.discord_volume_pct as f32 / 100.0,
     );
     mixer.set_mic_noise_gate(settings.mic_noise_gate);
     let mut sync_mon = AvSyncMonitor::default();
@@ -742,12 +846,18 @@ fn run_recording_inner(
             last_texture = frame.texture;
         }
 
-        // 2. Drain WASAPI loopback & mic chunks into the drift-locked mixer.
+        // 2. Drain WASAPI loopback, Discord voice, & mic chunks into the drift-locked mixer.
         let mut peak_permille = 0u64;
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
                 peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
                 mixer.push_loopback(chunk);
+            }
+        }
+        if let Some(ref dc) = discord_cap {
+            while let Ok(chunk) = dc.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
+                mixer.push_discord(chunk);
             }
         }
         if let Some(ref m) = mic {
@@ -807,24 +917,44 @@ fn run_recording_inner(
             }
         }
 
-        // 4. Emit all due 1024-sample AAC frames anchored to QPC (mixed or split Track 1 + Track 2).
+        // 4. Emit all due 1024-sample AAC frames anchored to QPC (1, 2, or 3 audio tracks).
         if let Some(ref mut aac) = aac_encoder {
             let elapsed_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
-            if let Some(ref mut mic_aac) = mic_aac_encoder {
-                for (pts_48k, sys_pcm, mic_pcm) in mixer.drain_due_split_frames(elapsed_hns) {
-                    for pkt in aac.encode_f32(&sys_pcm, pts_48k)? {
+            if discord_aac_encoder.is_some() || mic_aac_encoder.is_some() {
+                for (pts_48k, sys_pcm, disc_pcm, mic_pcm) in
+                    mixer.drain_due_triple_frames(elapsed_hns)
+                {
+                    let track0_pcm = if mic_aac_encoder.is_none() && mic.is_some() {
+                        sys_pcm
+                            .into_iter()
+                            .zip(mic_pcm.iter().copied())
+                            .map(|(a, b)| (a + b).clamp(-1.0, 1.0))
+                            .collect()
+                    } else {
+                        sys_pcm
+                    };
+                    for pkt in aac.encode_f32(&track0_pcm, pts_48k)? {
                         sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);
-                        muxer.write_audio(&pkt)?;
+                        muxer.write_audio_track(0, &pkt)?;
                     }
-                    for pkt in mic_aac.encode_f32(&mic_pcm, pts_48k)? {
-                        muxer.write_mic_audio(&pkt)?;
+                    let mut next_idx = 1usize;
+                    if let Some(ref mut disc_aac) = discord_aac_encoder {
+                        for pkt in disc_aac.encode_f32(&disc_pcm, pts_48k)? {
+                            muxer.write_audio_track(next_idx, &pkt)?;
+                        }
+                        next_idx += 1;
+                    }
+                    if let Some(ref mut mic_aac) = mic_aac_encoder {
+                        for pkt in mic_aac.encode_f32(&mic_pcm, pts_48k)? {
+                            muxer.write_audio_track(next_idx, &pkt)?;
+                        }
                     }
                 }
             } else {
                 for (pts_48k, pcm_f32) in mixer.drain_due_frames(elapsed_hns) {
                     for pkt in aac.encode_f32(&pcm_f32, pts_48k)? {
                         sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);
-                        muxer.write_audio(&pkt)?;
+                        muxer.write_audio_track(0, &pkt)?;
                     }
                 }
             }
@@ -852,6 +982,9 @@ fn run_recording_inner(
     if let Some(ref mut lb) = loopback {
         lb.stop();
     }
+    if let Some(ref mut dc) = discord_cap {
+        dc.stop();
+    }
     if let Some(ref mut m) = mic {
         m.stop();
     }
@@ -863,12 +996,19 @@ fn run_recording_inner(
     if let Some(ref mut aac) = aac_encoder {
         for pkt in aac.finish()? {
             sync_mon.record_audio(pkt.pts_48k + pkt.duration_48k as u64);
-            muxer.write_audio(&pkt)?;
+            muxer.write_audio_track(0, &pkt)?;
         }
+    }
+    let mut next_idx = 1usize;
+    if let Some(ref mut disc_aac) = discord_aac_encoder {
+        for pkt in disc_aac.finish()? {
+            muxer.write_audio_track(next_idx, &pkt)?;
+        }
+        next_idx += 1;
     }
     if let Some(ref mut mic_aac) = mic_aac_encoder {
         for pkt in mic_aac.finish()? {
-            muxer.write_mic_audio(&pkt)?;
+            muxer.write_audio_track(next_idx, &pkt)?;
         }
     }
 
@@ -937,8 +1077,15 @@ fn run_replay_inner(
         let actual_codec = video_encoder.actual_codec();
         let sps_pps = video_encoder.parameter_sets()?;
 
-        let enable_audio = settings.audio_loopback || settings.audio_mic;
+        let enable_audio =
+            settings.audio_loopback || settings.audio_mic || settings.discord_audio_track;
         let loopback = start_system_or_game_audio(&settings);
+        let discord_cap = if settings.discord_audio_track {
+            find_voice_chat_pid()
+                .and_then(|pid| WasapiCapture::start(WasapiSource::ProcessLoopback(pid)).ok())
+        } else {
+            None
+        };
         let mic = if settings.audio_mic {
             WasapiCapture::start_with_device(
                 WasapiSource::Microphone,
@@ -951,6 +1098,11 @@ fn run_replay_inner(
         let split_tracks =
             settings.separate_audio_tracks && settings.audio_loopback && settings.audio_mic;
         let aac_encoder = if enable_audio {
+            MfAacEncoder::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as u32, AAC_BITRATE_BPS).ok()
+        } else {
+            None
+        };
+        let discord_aac_encoder = if discord_cap.is_some() && aac_encoder.is_some() {
             MfAacEncoder::new(TARGET_SAMPLE_RATE, TARGET_CHANNELS as u32, AAC_BITRATE_BPS).ok()
         } else {
             None
@@ -969,6 +1121,7 @@ fn run_replay_inner(
             actual_codec,
             sps_pps,
             aac_encoder.is_some(),
+            discord_aac_encoder.is_some(),
             mic_aac_encoder.is_some(),
         )));
 
@@ -977,8 +1130,10 @@ fn run_replay_inner(
             scaler,
             video_encoder,
             loopback,
+            discord_cap,
             mic,
             aac_encoder,
+            discord_aac_encoder,
             mic_aac_encoder,
             ring,
         ))
@@ -989,13 +1144,15 @@ fn run_replay_inner(
         scaler,
         mut video_encoder,
         mut loopback,
+        mut discord_cap,
         mut mic,
         mut aac_encoder,
+        mut discord_aac_encoder,
         mut mic_aac_encoder,
         ring,
     ) = match init {
         Ok(v) => {
-            let _ = ready_tx.send(Ok(Arc::clone(&v.7)));
+            let _ = ready_tx.send(Ok(Arc::clone(&v.9)));
             v
         }
         Err(e) => {
@@ -1008,6 +1165,10 @@ fn run_replay_inner(
     mixer.set_gains(
         settings.system_volume_pct as f32 / 100.0,
         settings.mic_volume_pct as f32 / 100.0,
+    );
+    mixer.set_discord(
+        discord_cap.is_some(),
+        settings.discord_volume_pct as f32 / 100.0,
     );
     mixer.set_mic_noise_gate(settings.mic_noise_gate);
     let first_frame = capture
@@ -1073,6 +1234,12 @@ fn run_replay_inner(
                 mixer.push_loopback(chunk);
             }
         }
+        if let Some(ref dc) = discord_cap {
+            while let Ok(chunk) = dc.chunks().try_recv() {
+                peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
+                mixer.push_discord(chunk);
+            }
+        }
         if let Some(ref m) = mic {
             while let Ok(chunk) = m.chunks().try_recv() {
                 peak_permille = peak_permille.max(samples_level_permille(&chunk.samples));
@@ -1129,16 +1296,36 @@ fn run_replay_inner(
 
         if let Some(ref mut aac) = aac_encoder {
             let elapsed_hns = clock.elapsed_hns();
-            if let Some(ref mut mic_aac) = mic_aac_encoder {
-                for (pts_48k, sys_pcm, mic_pcm) in mixer.drain_due_split_frames(elapsed_hns) {
-                    if let Ok(pkts) = aac.encode_f32(&sys_pcm, pts_48k)
+            if discord_aac_encoder.is_some() || mic_aac_encoder.is_some() {
+                for (pts_48k, sys_pcm, disc_pcm, mic_pcm) in
+                    mixer.drain_due_triple_frames(elapsed_hns)
+                {
+                    let track0_pcm = if mic_aac_encoder.is_none() && mic.is_some() {
+                        sys_pcm
+                            .into_iter()
+                            .zip(mic_pcm.iter().copied())
+                            .map(|(a, b)| (a + b).clamp(-1.0, 1.0))
+                            .collect()
+                    } else {
+                        sys_pcm
+                    };
+                    if let Ok(pkts) = aac.encode_f32(&track0_pcm, pts_48k)
                         && let Ok(mut rg) = ring.lock()
                     {
                         for p in pkts {
                             rg.push_audio(p);
                         }
                     }
-                    if let Ok(pkts) = mic_aac.encode_f32(&mic_pcm, pts_48k)
+                    if let Some(ref mut disc_aac) = discord_aac_encoder
+                        && let Ok(pkts) = disc_aac.encode_f32(&disc_pcm, pts_48k)
+                        && let Ok(mut rg) = ring.lock()
+                    {
+                        for p in pkts {
+                            rg.push_voice_audio(p);
+                        }
+                    }
+                    if let Some(ref mut mic_aac) = mic_aac_encoder
+                        && let Ok(pkts) = mic_aac.encode_f32(&mic_pcm, pts_48k)
                         && let Ok(mut rg) = ring.lock()
                     {
                         for p in pkts {
@@ -1182,6 +1369,9 @@ fn run_replay_inner(
     capture.stop();
     if let Some(ref mut lb) = loopback {
         lb.stop();
+    }
+    if let Some(ref mut dc) = discord_cap {
+        dc.stop();
     }
     if let Some(ref mut m) = mic {
         m.stop();

@@ -109,6 +109,54 @@ pub fn enumerate_audio_devices(is_mic: bool) -> Vec<AudioDeviceInfo> {
     devices
 }
 
+/// Finds the active Discord / TeamSpeak / Vesktop voice-chat process ID for 3-track audio capture.
+pub fn find_voice_chat_pid() -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()? };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut best_pid: Option<u32> = None;
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+            if matches!(
+                exe.as_str(),
+                "discord.exe"
+                    | "discordptb.exe"
+                    | "discordcanary.exe"
+                    | "vesktop.exe"
+                    | "ts3client_win64.exe"
+            ) {
+                // Prefer the process with lowest PID among same-name Electron children (main tree
+                // root captures all audio child processes via INCLUDE_TARGET_PROCESS_TREE).
+                best_pid = Some(match best_pid {
+                    Some(prev) => prev.min(entry.th32ProcessID),
+                    None => entry.th32ProcessID,
+                });
+            }
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    best_pid
+}
+
 /// Which WASAPI endpoint role to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasapiSource {

@@ -5,6 +5,7 @@ pub mod audio;
 #[cfg(windows)]
 pub mod capture;
 pub mod clock;
+pub mod compress;
 #[cfg(windows)]
 pub mod d3d11;
 #[cfg(windows)]

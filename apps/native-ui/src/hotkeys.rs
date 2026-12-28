@@ -31,6 +31,8 @@ const HK_SAVE_REPLAY: i32 = 2;
 const HK_SCREENSHOT: i32 = 3;
 #[cfg(windows)]
 const HK_TOGGLE_OVERLAY: i32 = 4;
+#[cfg(windows)]
+const HK_BOOKMARK: i32 = 5;
 
 const BIT_ALT: u32 = 1;
 const BIT_CTRL: u32 = 2;
@@ -43,6 +45,7 @@ pub enum HotkeyAction {
     SaveReplay,
     Screenshot,
     ToggleOverlay,
+    AddBookmark,
 }
 
 #[cfg(windows)]
@@ -70,6 +73,7 @@ impl GlobalHotkeyManager {
                 register_one(HK_SAVE_REPLAY, &hotkeys.save_replay);
                 register_one(HK_SCREENSHOT, &hotkeys.screenshot);
                 register_one(HK_TOGGLE_OVERLAY, &hotkeys.toggle_overlay);
+                register_one(HK_BOOKMARK, &hotkeys.bookmark);
 
                 let mut msg = MSG::default();
                 while unsafe { GetMessageW(&mut msg, None, 0, 0).as_bool() } {
@@ -79,6 +83,7 @@ impl GlobalHotkeyManager {
                             HK_SAVE_REPLAY => Some(HotkeyAction::SaveReplay),
                             HK_SCREENSHOT => Some(HotkeyAction::Screenshot),
                             HK_TOGGLE_OVERLAY => Some(HotkeyAction::ToggleOverlay),
+                            HK_BOOKMARK => Some(HotkeyAction::AddBookmark),
                             _ => None,
                         };
                         if let Some(act) = action {
@@ -93,6 +98,7 @@ impl GlobalHotkeyManager {
                     let _ = UnregisterHotKey(None, HK_SAVE_REPLAY);
                     let _ = UnregisterHotKey(None, HK_SCREENSHOT);
                     let _ = UnregisterHotKey(None, HK_TOGGLE_OVERLAY);
+                    let _ = UnregisterHotKey(None, HK_BOOKMARK);
                 }
             });
 
