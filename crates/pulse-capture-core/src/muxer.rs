@@ -244,7 +244,7 @@ pub fn annexb_to_avcc(annexb: &[u8]) -> Vec<u8> {
 }
 
 /// Iterates over NAL units separated by 3-byte (`00 00 01`) or 4-byte (`00 00 00 01`) start codes.
-fn iter_annexb_nals(data: &[u8]) -> Vec<&[u8]> {
+pub fn iter_annexb_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= data.len() {

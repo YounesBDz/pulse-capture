@@ -14,18 +14,25 @@ use serde::Serialize;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-    MMDeviceEnumerator, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
+    AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    ActivateAudioInterfaceAsync, DEVICE_STATE_ACTIVE, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE,
 };
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, STGM_READ,
+    BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, IAgileObject, STGM_READ,
 };
-use windows_core::PCWSTR;
+use windows::Win32::System::Variant::VT_BLOB;
+use windows_core::{Interface, PCWSTR, implement};
 
 use crate::error::{CaptureError, Result};
 
@@ -107,6 +114,9 @@ pub fn enumerate_audio_devices(is_mic: bool) -> Vec<AudioDeviceInfo> {
 pub enum WasapiSource {
     /// Default system playback device captured in loopback mode.
     SystemLoopback,
+    /// Per-process loopback capture targeting ONLY a specific PID's process tree
+    /// (Windows 10 2004+ / Windows 11 — excludes Discord, Spotify, browsers, etc.).
+    ProcessLoopback(u32),
     /// Default microphone capture device.
     Microphone,
 }
@@ -146,6 +156,7 @@ impl WasapiCapture {
         let handle = thread::Builder::new()
             .name(match source {
                 WasapiSource::SystemLoopback => "pulse-wasapi-loopback".into(),
+                WasapiSource::ProcessLoopback(_) => "pulse-wasapi-game-audio".into(),
                 WasapiSource::Microphone => "pulse-wasapi-mic".into(),
             })
             .spawn(move || {
@@ -322,16 +333,125 @@ fn run_wasapi_thread(
     }
 }
 
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct ProcessLoopbackCompletionHandler {
+    tx: crossbeam_channel::Sender<()>,
+}
+
+impl windows::Win32::System::Com::IAgileObject_Impl for ProcessLoopbackCompletionHandler_Impl {}
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackCompletionHandler_Impl {
+    fn ActivateCompleted(
+        &self,
+        _activateoperation: windows_core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows_core::Result<()> {
+        let _ = self.tx.send(());
+        Ok(())
+    }
+}
+
+/// Initializes a Windows 10 2004+ / Windows 11 per-process WASAPI loopback client targeting `pid`
+/// (capturing ONLY that process tree's audio and excluding Discord/Spotify/browsers).
+fn init_process_loopback_client(
+    pid: u32,
+) -> Result<(IAudioClient, IAudioCaptureClient, u32, usize, SampleEncoding)> {
+    let mut act_params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: pid,
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        },
+    };
+
+    let mut pv = PROPVARIANT::default();
+    unsafe {
+        let raw = &mut *(&mut pv as *mut PROPVARIANT
+            as *mut windows::Win32::System::Com::StructuredStorage::PROPVARIANT_0_0);
+        raw.vt = VT_BLOB;
+        raw.Anonymous.blob = BLOB {
+            cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+            pBlobData: (&mut act_params as *mut AUDIOCLIENT_ACTIVATION_PARAMS) as *mut u8,
+        };
+    }
+
+    let (done_tx, done_rx) = crossbeam_channel::bounded::<()>(1);
+    let handler: IActivateAudioInterfaceCompletionHandler =
+        ProcessLoopbackCompletionHandler { tx: done_tx }.into();
+
+    let op = unsafe {
+        ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(&pv),
+            &handler,
+        )?
+    };
+
+    // Prevent PROPVARIANT Drop from trying to CoTaskMemFree our stack-allocated `act_params`!
+    std::mem::forget(pv);
+
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|_| CaptureError::Audio("Timed out activating per-app audio loopback".into()))?;
+
+    let mut activate_hr = windows_core::HRESULT(0);
+    let mut unknown = None;
+    unsafe {
+        op.GetActivateResult(&mut activate_hr, &mut unknown)?;
+    }
+    activate_hr.ok()?;
+    let audio_client: IAudioClient = unknown
+        .ok_or_else(|| CaptureError::Audio("Process loopback returned null interface".into()))?
+        .cast()?;
+
+    // Process loopback does not implement `GetMixFormat`; request 48 kHz stereo float32 directly.
+    let wf = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+        nChannels: TARGET_CHANNELS as u16,
+        nSamplesPerSec: TARGET_SAMPLE_RATE,
+        nAvgBytesPerSec: TARGET_SAMPLE_RATE * (TARGET_CHANNELS as u32) * 4,
+        nBlockAlign: (TARGET_CHANNELS as u16) * 4,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+
+    unsafe {
+        audio_client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            1_000_000,
+            0,
+            &wf,
+            None,
+        )?;
+    }
+
+    let capture_client: IAudioCaptureClient = unsafe { audio_client.GetService()? };
+    Ok((
+        audio_client,
+        capture_client,
+        TARGET_SAMPLE_RATE,
+        TARGET_CHANNELS,
+        SampleEncoding::Float32,
+    ))
+}
+
 fn init_wasapi_client(
     source: WasapiSource,
     device_id: Option<&str>,
 ) -> Result<(IAudioClient, IAudioCaptureClient, u32, usize, SampleEncoding)> {
+    if let WasapiSource::ProcessLoopback(pid) = source {
+        return init_process_loopback_client(pid);
+    }
+
     // SAFETY: COM is initialized on this thread.
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
 
     let data_flow = match source {
-        WasapiSource::SystemLoopback => eRender,
+        WasapiSource::SystemLoopback | WasapiSource::ProcessLoopback(_) => eRender,
         WasapiSource::Microphone => eCapture,
     };
     let device = if let Some(id_str) = device_id.filter(|s| !s.trim().is_empty()) {
@@ -391,7 +511,9 @@ fn init_wasapi_client(
     };
 
     let stream_flags = match source {
-        WasapiSource::SystemLoopback => AUDCLNT_STREAMFLAGS_LOOPBACK,
+        WasapiSource::SystemLoopback | WasapiSource::ProcessLoopback(_) => {
+            AUDCLNT_STREAMFLAGS_LOOPBACK
+        }
         WasapiSource::Microphone => 0,
     };
 

@@ -8,8 +8,9 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::audio::aac::EncodedAudioPacket;
-use crate::encoder::EncodedVideoPacket;
+use crate::encoder::{EncodedVideoPacket, VideoCodec};
 use crate::error::{CaptureError, Result};
+use crate::fmp4::FragmentedMp4Muxer;
 use crate::muxer::PulseMp4Muxer;
 
 /// Snapshot of the ring buffer ready to be muxed to disk without blocking capture.
@@ -18,6 +19,7 @@ pub struct ReplaySnapshot {
     pub width: u16,
     pub height: u16,
     pub fps: u32,
+    pub codec: VideoCodec,
     pub has_audio: bool,
     pub has_mic_track: bool,
     pub video: Vec<EncodedVideoPacket>,
@@ -32,6 +34,7 @@ pub struct ReplayRingBuffer {
     width: u16,
     height: u16,
     fps: u32,
+    codec: VideoCodec,
     has_audio: bool,
     has_mic_track: bool,
     video: VecDeque<EncodedVideoPacket>,
@@ -48,14 +51,25 @@ impl ReplayRingBuffer {
         sps_pps: Vec<u8>,
         has_audio: bool,
     ) -> Self {
-        Self::new_with_tracks(max_seconds, width, height, fps, sps_pps, has_audio, false)
+        Self::new_with_options(
+            max_seconds,
+            width,
+            height,
+            fps,
+            VideoCodec::H264,
+            sps_pps,
+            has_audio,
+            false,
+        )
     }
 
-    pub fn new_with_tracks(
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_options(
         max_seconds: u32,
         width: u16,
         height: u16,
         fps: u32,
+        codec: VideoCodec,
         sps_pps: Vec<u8>,
         has_audio: bool,
         has_mic_track: bool,
@@ -67,6 +81,7 @@ impl ReplayRingBuffer {
             width,
             height,
             fps: fps.max(15),
+            codec,
             has_audio,
             has_mic_track,
             video: VecDeque::with_capacity(clamped_sec as usize * fps.max(15) as usize),
@@ -206,6 +221,7 @@ impl ReplayRingBuffer {
             width: self.width,
             height: self.height,
             fps: self.fps,
+            codec: self.codec,
             has_audio: self.has_audio && !audio.is_empty(),
             has_mic_track: self.has_mic_track && !mic_audio.is_empty(),
             video,
@@ -232,6 +248,29 @@ pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Re
     } else {
         0
     };
+
+    if snapshot.codec == VideoCodec::Hevc {
+        let mut muxer = FragmentedMp4Muxer::create(
+            output_path,
+            snapshot.width,
+            snapshot.height,
+            snapshot.fps,
+            snapshot.codec,
+            &snapshot.sps_pps,
+            audio_tracks,
+        )?;
+        for pkt in snapshot.video {
+            muxer.write_video(pkt)?;
+        }
+        for pkt in &snapshot.audio {
+            muxer.write_audio(pkt)?;
+        }
+        for pkt in &snapshot.mic_audio {
+            muxer.write_mic_audio(pkt)?;
+        }
+        let (total_v_90k, _) = muxer.finish(end_pts_90k)?;
+        return Ok(total_v_90k as f64 / 90_000.0);
+    }
 
     let mut muxer = PulseMp4Muxer::create_with_audio_tracks(
         output_path,

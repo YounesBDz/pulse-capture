@@ -2790,17 +2790,47 @@ impl PulseNativeApp {
                         video_changed = true;
                     }
                     ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Video Codec:");
+                        for (val, lbl) in [
+                            ("h264", "H.264 (AVC — Universal)"),
+                            ("hevc", "H.265 / HEVC (Higher Quality, Auto Fallback)"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut self.settings.video_codec, val.into(), lbl)
+                                .clicked()
+                            {
+                                changed = true;
+                                video_changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.crash_safe_fmp4,
+                            "Crash-Safe Recording (Fragmented MP4 — flushes playable 2s GOP chunks)",
+                        )
+                        .changed();
+                    ui.add_space(10.0);
                     #[cfg(windows)]
-                    let active_engine = if self.gpu.nvenc_available {
-                        "H.264 (NVIDIA NVENC Zero-Copy)"
-                    } else {
-                        "H.264 (Hardware AMF/QSV / Software Auto)"
+                    let active_engine = {
+                        let c = if self.settings.video_codec == "hevc" {
+                            "HEVC / H.265"
+                        } else {
+                            "H.264"
+                        };
+                        if self.gpu.nvenc_available {
+                            format!("{c} (NVIDIA NVENC Zero-Copy)")
+                        } else {
+                            format!("{c} (Hardware AMF/QSV GPU-NV12 / Software Auto)")
+                        }
                     };
                     #[cfg(target_os = "macos")]
-                    let active_engine = "H.264 (Apple VideoToolbox Hardware)";
+                    let active_engine = "H.264 (Apple VideoToolbox Hardware)".to_string();
                     #[cfg(all(not(windows), not(target_os = "macos")))]
-                    let active_engine = "H.264 (Linux x264 / Hardware Auto)";
-                    self.settings.codec = active_engine.into();
+                    let active_engine = "H.264 (Linux x264 / Hardware Auto)".to_string();
+                    self.settings.codec = active_engine.clone();
                     ui.horizontal(|ui| {
                         ui.label("Active Video Encoder:");
                         ui.label(RichText::new(active_engine).strong().color(p.accent));
@@ -3004,6 +3034,20 @@ impl PulseNativeApp {
                     ui.label(
                         RichText::new(
                             "Saves Game and Mic as two independent 48 kHz AAC tracks in the MP4 for DaVinci Resolve, Premiere, or CapCut.",
+                        )
+                        .size(11.5)
+                        .color(p.muted),
+                    );
+                    ui.add_space(8.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.game_audio_only,
+                            "Game-Only Audio Isolation (Per-App WASAPI — excludes Discord, Spotify & browsers)",
+                        )
+                        .changed();
+                    ui.label(
+                        RichText::new(
+                            "Captures only the targeted game process's audio on Windows 10 2004+ / 11 (Window capture & Game-Only Privacy Mode; falls back to System Audio on desktop capture).",
                         )
                         .size(11.5)
                         .color(p.muted),

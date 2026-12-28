@@ -92,6 +92,12 @@ pub struct AppSettings {
     pub mic_volume_pct: u32,
     #[serde(default)]
     pub mic_noise_gate: bool,
+    #[serde(default = "default_video_codec")]
+    pub video_codec: String, // "h264" | "hevc"
+    #[serde(default = "default_true")]
+    pub crash_safe_fmp4: bool,
+    #[serde(default)]
+    pub game_audio_only: bool,
 }
 
 fn default_true() -> bool {
@@ -100,6 +106,10 @@ fn default_true() -> bool {
 
 fn default_volume_pct() -> u32 {
     100
+}
+
+fn default_video_codec() -> String {
+    "h264".into()
 }
 
 fn default_overlay_fps_mode() -> String {
@@ -158,6 +168,9 @@ impl Default for AppSettings {
             system_volume_pct: 100,
             mic_volume_pct: 100,
             mic_noise_gate: false,
+            video_codec: "h264".into(),
+            crash_safe_fmp4: true,
+            game_audio_only: false,
         }
     }
 }
@@ -194,6 +207,9 @@ impl AppSettings {
         }
         if !matches!(self.overlay_fps_mode.as_str(), "capture" | "game_etw") {
             self.overlay_fps_mode = def.overlay_fps_mode;
+        }
+        if !matches!(self.video_codec.as_str(), "h264" | "hevc") {
+            self.video_codec = def.video_codec;
         }
         if self.output_dir.trim().is_empty() {
             self.output_dir = def.output_dir;

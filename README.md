@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.5.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.5.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.5.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.6.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.6.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.6.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -108,26 +108,25 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/SHA256SUMS.txt).
+All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.5.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-x64-Setup.exe) | NSIS installer. DX12 / Vulkan / OpenGL / WARP fallback, static VC++ runtime, GPU NV12 AMF/QSV + NVENC zero-copy, separate Game & Mic tracks, Game-Only privacy mode |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.5.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, multi-track WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.5.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.5.0-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.5.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.6.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC (H.265), crash-safe fragmented MP4, per-app Game-Only Audio, separate Game & Mic tracks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.6.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, per-app WASAPI |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.6.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.6.0-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.6.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/PulseCapture-0.6.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.6.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
-## What is new in v0.5.0
+## What is new in v0.6.0
 
-- **Separate Game and Microphone audio tracks**: Optional toggle in *Settings -> Audio* writes System/Game audio and Microphone as two separate 48 kHz AAC tracks in both manual recordings and Instant Replays for DaVinci Resolve, Premiere, or CapCut.
-- **System volume, microphone gain, and noise gate**: Independent `0–200%` sliders plus a smooth RMS microphone noise gate to cut fan and keyboard hum when you are not speaking.
-- **GPU-accelerated BGRA-to-NV12 for AMD AMF and Intel QSV**: Uses Direct3D 11 `ID3D11VideoProcessor` on the GPU instead of CPU color conversion, cutting staging bandwidth by 62.5% and reducing CPU load on non-NVIDIA GPUs.
-- **Lower pacing CPU and recording engine fixes**: Replaced the busy spin-wait with low-CPU yielding, fixed Instant Replay reporting `0 FPS` in the overlay, fixed the recording timer advancing while paused, and switched filenames to millisecond timestamps so rapid screenshots or replay saves never overwrite each other.
-- **Includes all v0.4.0 additions**: Start with Windows (`--minimized` to tray), auto-start Instant Replay, Game-Only Privacy Mode (Desktop Capture toggle), audio save chimes, and live Capture / zero-DLL-injection ETW Game FPS counter.
+- **H.265 / HEVC hardware encoding with automatic H.264 fallback**: Choose **H.264** or **H.265 / HEVC** in *Settings -> Video*. Uses zero-copy NVIDIA NVENC HEVC or Media Foundation hardware HEVC (AMF/QSV/ARM) with a spec-compliant `hvcC` MP4 box (VPS/SPS/PPS), falling back to H.264 automatically on GPUs without HEVC support.
+- **Crash-safe Fragmented MP4 recording (`fMP4`)**: Enabled by default in *Settings -> Video*. Flushes self-contained `moof` + `mdat` fragments to disk on every 2-second GOP so a power loss or crash never corrupts your recording — and the output is still a standard `.mp4` file with zero remuxing.
+- **Per-app Game-Only Audio isolation**: Toggle **Game-Only Audio Isolation** in *Settings -> Audio* to capture only the targeted game process's audio via Windows 10 2004+ / 11 WASAPI Process Loopback — keeping Discord, Spotify, and browser tabs out of your clips (falls back to system loopback automatically when capturing the desktop).
+- **Includes all v0.4.0 – v0.5.0 upgrades**: Separate Game + Mic audio tracks, System/Mic gain sliders + RMS noise gate, GPU-accelerated BGRA-to-NV12 for AMD/Intel, Start with Windows (`--minimized` to tray), auto-start Instant Replay, Game-Only Privacy Mode (Desktop Capture toggle), audio save chimes, and live Capture / zero-DLL-injection ETW Game FPS counter.
 
 ---
 

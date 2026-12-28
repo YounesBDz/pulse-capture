@@ -14,6 +14,8 @@ pub mod engine;
 pub mod error;
 pub mod gallery;
 #[cfg(windows)]
+pub mod fmp4;
+#[cfg(windows)]
 pub mod muxer;
 #[cfg(windows)]
 pub mod replay;

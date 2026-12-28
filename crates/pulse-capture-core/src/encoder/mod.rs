@@ -53,6 +53,23 @@ pub struct EncodedVideoPacket {
     pub is_keyframe: bool,
 }
 
+/// Supported video codecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    pub fn from_setting(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("hevc") || s.eq_ignore_ascii_case("h265") {
+            Self::Hevc
+        } else {
+            Self::H264
+        }
+    }
+}
+
 /// Configuration for the video encoder.
 #[derive(Debug, Clone)]
 pub struct VideoEncoderConfig {
@@ -61,6 +78,7 @@ pub struct VideoEncoderConfig {
     pub fps: u32,
     pub bitrate_bps: u32,
     pub gop_seconds: u32,
+    pub codec: VideoCodec,
 }
 
 impl Default for VideoEncoderConfig {
@@ -71,6 +89,7 @@ impl Default for VideoEncoderConfig {
             fps: 60,
             bitrate_bps: 16_000_000,
             gop_seconds: 2,
+            codec: VideoCodec::H264,
         }
     }
 }
@@ -110,16 +129,30 @@ impl UniversalVideoEncoder {
         info!(
             gpu = %d3d.adapter_info.name,
             hardware = mf.is_hardware(),
+            codec = ?mf.actual_codec(),
             hw_disabled,
-            "Selected Windows Media Foundation H.264 encoder"
+            "Selected Windows Media Foundation encoder"
         );
         Ok(Self::MediaFoundation(Box::new(mf)))
+    }
+
+    pub fn actual_codec(&self) -> VideoCodec {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Nvenc(e) => e.codec(),
+            Self::MediaFoundation(mf) => mf.actual_codec(),
+        }
     }
 
     pub fn backend_label(&self) -> &'static str {
         match self {
             #[cfg(target_arch = "x86_64")]
-            Self::Nvenc(_) => "NVENC Zero-Copy",
+            Self::Nvenc(e) if e.codec() == VideoCodec::Hevc => "NVENC Zero-Copy (HEVC / H.265)",
+            #[cfg(target_arch = "x86_64")]
+            Self::Nvenc(_) => "NVENC Zero-Copy (H.264)",
+            Self::MediaFoundation(mf) if mf.is_hardware() && mf.actual_codec() == VideoCodec::Hevc => {
+                "Hardware HEVC (AMF/QSV/ARM)"
+            }
             Self::MediaFoundation(mf) if mf.is_hardware() => "Hardware H.264 (AMF/QSV/ARM)",
             Self::MediaFoundation(_) => "Software H.264",
         }

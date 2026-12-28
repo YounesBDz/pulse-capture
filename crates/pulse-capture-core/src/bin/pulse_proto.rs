@@ -118,6 +118,7 @@ fn run(args: Args) -> Result<()> {
         fps: args.fps,
         bitrate_bps: args.bitrate_mbps * 1_000_000,
         gop_seconds: 2,
+        ..Default::default()
     };
     let mut video_encoder =
         NvencD3d11Encoder::new(&d3d, &enc_cfg).context("Failed to create NVENC D3D11 encoder")?;

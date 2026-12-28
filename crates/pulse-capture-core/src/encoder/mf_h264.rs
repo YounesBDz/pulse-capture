@@ -23,13 +23,13 @@ use windows::Win32::Media::MediaFoundation::{
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_VERSION, MFSTARTUP_NOSOCKET, MFVideoFormat_H264,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows_core::Interface;
 
 use crate::d3d11::{D3d11Context, GpuNv12Converter};
-use crate::encoder::{EncodedVideoPacket, VideoEncoderConfig};
+use crate::encoder::{EncodedVideoPacket, VideoCodec, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 
 /// Universal Windows Media Foundation H.264 encoder (AMD AMF / Intel QSV HW or Software fallback).
@@ -48,18 +48,19 @@ pub struct MfH264Encoder {
     provides_samples: bool,
     sps_pps_cache: Vec<u8>,
     is_hardware: bool,
+    actual_codec: VideoCodec,
     mf_started: bool,
     host_bytes_copied: u64,
 }
 
 impl MfH264Encoder {
-    /// Opens the best available Media Foundation H.264 encoder (Hardware AMF/QSV first, then SW).
+    /// Opens the best available Media Foundation encoder (Hardware AMF/QSV first, then SW).
     pub fn new(d3d: &D3d11Context, cfg: &VideoEncoderConfig) -> Result<Self> {
         Self::new_with_mode(d3d, cfg, true)
     }
 
-    /// Opens Media Foundation H.264; when `try_hardware` is true, tries AMD AMF / Intel QSV first
-    /// and falls back cleanly to Microsoft Software H.264 if activation OR configuration fails.
+    /// Opens Media Foundation H.264 / HEVC; tries hardware AMF/QSV first (HEVC if requested),
+    /// and falls back cleanly to H.264 Hardware and then Microsoft Software H.264.
     pub fn new_with_mode(
         d3d: &D3d11Context,
         cfg: &VideoEncoderConfig,
@@ -73,22 +74,48 @@ impl MfH264Encoder {
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
 
         let init = (|| -> Result<Self> {
-            // Try full hardware MFT setup (activate + SetOutputType + SetInputType + start streaming);
-            // if ANY step fails on an older AMD/Intel driver, fall back to Software H.264 MFT.
+            let mut actual_codec = VideoCodec::H264;
             let (mft, is_hardware, sps_pps_cache, out_buffer_size, provides_samples) =
-                if try_hardware {
-                    match configure_h264_mft(true, width, height, fps, cfg.bitrate_bps) {
+                if try_hardware && cfg.codec == VideoCodec::Hevc {
+                    if let Ok(hevc_ok) =
+                        configure_mf_mft(true, VideoCodec::Hevc, width, height, fps, cfg.bitrate_bps)
+                    {
+                        actual_codec = VideoCodec::Hevc;
+                        hevc_ok
+                    } else if let Ok(h264_hw) =
+                        configure_mf_mft(true, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)
+                    {
+                        h264_hw
+                    } else {
+                        configure_mf_mft(false, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)?
+                    }
+                } else if try_hardware {
+                    match configure_mf_mft(
+                        true,
+                        VideoCodec::H264,
+                        width,
+                        height,
+                        fps,
+                        cfg.bitrate_bps,
+                    ) {
                         Ok(ok) => ok,
                         Err(hw_err) => {
                             tracing::warn!(
                                 error = %hw_err,
                                 "Hardware Media Foundation H.264 MFT (AMF/QSV) failed; falling back to Software H.264"
                             );
-                            configure_h264_mft(false, width, height, fps, cfg.bitrate_bps)?
+                            configure_mf_mft(
+                                false,
+                                VideoCodec::H264,
+                                width,
+                                height,
+                                fps,
+                                cfg.bitrate_bps,
+                            )?
                         }
                     }
                 } else {
-                    configure_h264_mft(false, width, height, fps, cfg.bitrate_bps)?
+                    configure_mf_mft(false, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)?
                 };
 
             // Try GPU BGRA->NV12 converter first (cuts bandwidth by 62.5% & removes 100% of CPU pixel math).
@@ -153,6 +180,7 @@ impl MfH264Encoder {
                 provides_samples,
                 sps_pps_cache,
                 is_hardware,
+                actual_codec,
                 mf_started: true,
                 host_bytes_copied: 0,
             })
@@ -168,6 +196,10 @@ impl MfH264Encoder {
 
     pub fn is_hardware(&self) -> bool {
         self.is_hardware
+    }
+
+    pub fn actual_codec(&self) -> VideoCodec {
+        self.actual_codec
     }
 
     pub fn host_bytes(&self) -> u64 {
@@ -339,7 +371,7 @@ impl MfH264Encoder {
                             };
                             contiguous.Unlock()?;
                             if !data.is_empty() {
-                                let is_keyframe = contains_idr_nal(&data);
+                                let is_keyframe = contains_idr_nal(&data, self.actual_codec);
                                 out.push(EncodedVideoPacket {
                                     data,
                                     pts_90k,
@@ -373,10 +405,14 @@ impl Drop for MfH264Encoder {
     }
 }
 
-fn create_h264_mft(hardware: bool) -> Result<IMFTransform> {
+fn create_video_mft(hardware: bool, codec: VideoCodec) -> Result<IMFTransform> {
+    let subtype = match codec {
+        VideoCodec::H264 => MFVideoFormat_H264,
+        VideoCodec::Hevc => MFVideoFormat_HEVC,
+    };
     let out_info = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: subtype,
     };
     let flags = if hardware {
         MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER
@@ -427,25 +463,32 @@ fn create_h264_mft(hardware: bool) -> Result<IMFTransform> {
     })
 }
 
-fn configure_h264_mft(
+fn configure_mf_mft(
     hardware: bool,
+    codec: VideoCodec,
     width: u32,
     height: u32,
     fps: u32,
     bitrate_bps: u32,
 ) -> Result<(IMFTransform, bool, Vec<u8>, u32, bool)> {
-    let mft = create_h264_mft(hardware)?;
+    let mft = create_video_mft(hardware, codec)?;
+    let subtype = match codec {
+        VideoCodec::H264 => MFVideoFormat_H264,
+        VideoCodec::Hevc => MFVideoFormat_HEVC,
+    };
 
     let out_type = unsafe { MFCreateMediaType()? };
     unsafe {
         out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        out_type.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
         out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps.max(2_000_000))?;
         out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32(width, height))?;
         out_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32(fps, 1))?;
         out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32(1, 1))?;
-        let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+        if codec == VideoCodec::H264 {
+            let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+        }
         mft.SetOutputType(0, &out_type, 0)?;
     }
 
@@ -528,18 +571,22 @@ unsafe fn bgra_to_nv12(
     }
 }
 
-fn contains_idr_nal(annexb: &[u8]) -> bool {
+fn contains_idr_nal(annexb: &[u8], codec: VideoCodec) -> bool {
+    let is_idr = |hdr: u8| match codec {
+        VideoCodec::H264 => (hdr & 0x1F) == 5,
+        VideoCodec::Hevc => matches!((hdr >> 1) & 0x3F, 19 | 20),
+    };
     let mut i = 0;
     while i + 4 < annexb.len() {
         if annexb[i] == 0 && annexb[i + 1] == 0 {
             if annexb[i + 2] == 1 {
-                if (annexb[i + 3] & 0x1F) == 5 {
+                if is_idr(annexb[i + 3]) {
                     return true;
                 }
                 i += 3;
                 continue;
             } else if annexb[i + 2] == 0 && annexb[i + 3] == 1 && i + 4 < annexb.len() {
-                if (annexb[i + 4] & 0x1F) == 5 {
+                if is_idr(annexb[i + 4]) {
                     return true;
                 }
                 i += 4;

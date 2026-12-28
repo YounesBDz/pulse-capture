@@ -22,12 +22,85 @@ use crate::audio::wasapi::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, W
 use crate::capture::WgcCaptureSession;
 use crate::clock::MasterClock;
 use crate::d3d11::{D3d11Context, GpuTextureScaler, resolve_target_dimensions};
-use crate::encoder::{UniversalVideoEncoder, VideoEncoderConfig};
+use crate::encoder::{UniversalVideoEncoder, VideoCodec, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
+use crate::fmp4::FragmentedMp4Muxer;
 use crate::muxer::PulseMp4Muxer;
 use crate::replay::{ReplayRingBuffer, write_replay_snapshot};
 use crate::settings::AppSettings;
 use crate::sync::{AvSyncMonitor, SyncReport};
+
+enum ActiveMuxer {
+    Standard(Box<PulseMp4Muxer>),
+    Fragmented(Box<FragmentedMp4Muxer>),
+}
+
+impl ActiveMuxer {
+    fn write_video(&mut self, pkt: crate::encoder::EncodedVideoPacket) -> Result<()> {
+        match self {
+            Self::Standard(m) => m.write_video(pkt),
+            Self::Fragmented(m) => m.write_video(pkt),
+        }
+    }
+    fn write_audio(&mut self, pkt: &crate::audio::aac::EncodedAudioPacket) -> Result<()> {
+        match self {
+            Self::Standard(m) => m.write_audio(pkt),
+            Self::Fragmented(m) => m.write_audio(pkt),
+        }
+    }
+    fn write_mic_audio(&mut self, pkt: &crate::audio::aac::EncodedAudioPacket) -> Result<()> {
+        match self {
+            Self::Standard(m) => m.write_mic_audio(pkt),
+            Self::Fragmented(m) => m.write_mic_audio(pkt),
+        }
+    }
+    fn finish(self, end_pts_90k: u64) -> Result<(u64, u64)> {
+        match self {
+            Self::Standard(m) => m.finish(end_pts_90k),
+            Self::Fragmented(m) => m.finish(end_pts_90k),
+        }
+    }
+}
+
+/// Starts either per-app WASAPI Process Loopback (if `game_audio_only` is enabled and a target
+/// window HWND is captured) or standard system loopback, falling back seamlessly.
+fn start_system_or_game_audio(settings: &AppSettings) -> Option<WasapiCapture> {
+    if !settings.audio_loopback {
+        return None;
+    }
+    if settings.game_audio_only
+        && settings.capture_mode == "window"
+        && let Some(hwnd_raw) = settings.window_hwnd
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(HWND(hwnd_raw as *mut std::ffi::c_void), Some(&mut pid));
+        }
+        if pid != 0 {
+            match WasapiCapture::start(WasapiSource::ProcessLoopback(pid)) {
+                Ok(cap) => {
+                    info!(pid, "Per-app Game-Only WASAPI Process Loopback active (Discord/Spotify excluded)");
+                    return Some(cap);
+                }
+                Err(e) => {
+                    warn!(pid, error = %e, "Per-app Process Loopback unavailable; falling back to system loopback");
+                }
+            }
+        }
+    }
+    match WasapiCapture::start_with_device(
+        WasapiSource::SystemLoopback,
+        settings.output_audio_device_id.clone(),
+    ) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            warn!(error = %e, "WASAPI loopback unavailable");
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -475,25 +548,14 @@ fn run_recording_inner(
             fps,
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
+            codec: VideoCodec::from_setting(&settings.video_codec),
         };
         let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
+        let actual_codec = video_encoder.actual_codec();
         let sps_pps = video_encoder.parameter_sets()?;
 
         let enable_audio = settings.audio_loopback || settings.audio_mic;
-        let loopback = if settings.audio_loopback {
-            match WasapiCapture::start_with_device(
-                WasapiSource::SystemLoopback,
-                settings.output_audio_device_id.clone(),
-            ) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    warn!(error = %e, "WASAPI loopback unavailable");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let loopback = start_system_or_game_audio(&settings);
         let mic = if settings.audio_mic {
             match WasapiCapture::start_with_device(
                 WasapiSource::Microphone,
@@ -536,14 +598,26 @@ fn run_recording_inner(
             0
         };
 
-        let muxer = PulseMp4Muxer::create_with_audio_tracks(
-            &output_path,
-            out_w as u16,
-            out_h as u16,
-            fps,
-            &sps_pps,
-            audio_track_count,
-        )?;
+        let muxer = if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
+            ActiveMuxer::Fragmented(Box::new(FragmentedMp4Muxer::create(
+                &output_path,
+                out_w as u16,
+                out_h as u16,
+                fps,
+                actual_codec,
+                &sps_pps,
+                audio_track_count,
+            )?))
+        } else {
+            ActiveMuxer::Standard(Box::new(PulseMp4Muxer::create_with_audio_tracks(
+                &output_path,
+                out_w as u16,
+                out_h as u16,
+                fps,
+                &sps_pps,
+                audio_track_count,
+            )?))
+        };
 
         Ok((
             capture,
@@ -857,20 +931,14 @@ fn run_replay_inner(
             fps,
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
+            codec: VideoCodec::from_setting(&settings.video_codec),
         };
         let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
+        let actual_codec = video_encoder.actual_codec();
         let sps_pps = video_encoder.parameter_sets()?;
 
         let enable_audio = settings.audio_loopback || settings.audio_mic;
-        let loopback = if settings.audio_loopback {
-            WasapiCapture::start_with_device(
-                WasapiSource::SystemLoopback,
-                settings.output_audio_device_id.clone(),
-            )
-            .ok()
-        } else {
-            None
-        };
+        let loopback = start_system_or_game_audio(&settings);
         let mic = if settings.audio_mic {
             WasapiCapture::start_with_device(
                 WasapiSource::Microphone,
@@ -893,11 +961,12 @@ fn run_replay_inner(
             None
         };
 
-        let ring = Arc::new(Mutex::new(ReplayRingBuffer::new_with_tracks(
+        let ring = Arc::new(Mutex::new(ReplayRingBuffer::new_with_options(
             settings.replay_seconds,
             out_w as u16,
             out_h as u16,
             fps,
+            actual_codec,
             sps_pps,
             aac_encoder.is_some(),
             mic_aac_encoder.is_some(),

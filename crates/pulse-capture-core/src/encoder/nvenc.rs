@@ -15,12 +15,12 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11Resource, ID3D11Text
 use windows_core::Interface;
 
 use crate::d3d11::D3d11Context;
-use crate::encoder::{EncodedVideoPacket, VideoEncoderConfig};
+use crate::encoder::{EncodedVideoPacket, VideoCodec, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 
 const RING_SIZE: usize = 6;
 
-/// Zero-copy NVENC H.264 encoder backed by a D3D11 texture ring.
+/// Zero-copy NVENC H.264 / HEVC encoder backed by a D3D11 texture ring.
 pub struct NvencD3d11Encoder {
     encoder: Encoder,
     nv_device: D3d11Device,
@@ -29,10 +29,11 @@ pub struct NvencD3d11Encoder {
     ring_cursor: usize,
     width: u32,
     height: u32,
+    codec: VideoCodec,
 }
 
 impl NvencD3d11Encoder {
-    /// Opens an NVENC H.264 session on `d3d` with zero-copy BGRA texture input.
+    /// Opens an NVENC H.264 or HEVC session on `d3d` with zero-copy BGRA texture input.
     pub fn new(d3d: &D3d11Context, cfg: &VideoEncoderConfig) -> Result<Self> {
         let width = cfg.width & !1;
         let height = cfg.height & !1;
@@ -44,7 +45,10 @@ impl NvencD3d11Encoder {
 
         let nv_device = d3d.to_nvenc_device()?;
 
-        let mut enc_cfg = Config::h264(width, height);
+        let mut enc_cfg = match cfg.codec {
+            VideoCodec::Hevc => Config::hevc(width, height),
+            VideoCodec::H264 => Config::h264(width, height),
+        };
         enc_cfg.pixel_format = PixelFormat::Bgra8;
         enc_cfg.color = Some(ColorDescription::BGRA_DESKTOP);
         // Use P1 (fastest) for high-refresh 90-120+ FPS capture, P3 for 60 FPS.
@@ -54,7 +58,10 @@ impl NvencD3d11Encoder {
             Preset::P3
         };
         enc_cfg.tuning = Tuning::UltraLowLatency;
-        enc_cfg.profile = Profile::H264High;
+        enc_cfg.profile = match cfg.codec {
+            VideoCodec::Hevc => Profile::Auto,
+            VideoCodec::H264 => Profile::H264High,
+        };
         enc_cfg.frame_rate = (cfg.fps.max(1), 1);
         enc_cfg.gop_length = Some((cfg.fps.max(1) * cfg.gop_seconds.max(1)).max(1));
         enc_cfg.b_frames = Some(0);
@@ -64,7 +71,25 @@ impl NvencD3d11Encoder {
             cfg.bitrate_bps.saturating_add(cfg.bitrate_bps / 2),
         );
 
-        let encoder = Encoder::with_d3d11(&enc_cfg, &nv_device)?;
+        let (encoder, actual_codec) = match Encoder::with_d3d11(&enc_cfg, &nv_device) {
+            Ok(enc) => (enc, cfg.codec),
+            Err(hevc_err) if cfg.codec == VideoCodec::Hevc => {
+                tracing::warn!(error = %hevc_err, "NVENC HEVC unavailable on this GPU; falling back to NVENC H.264");
+                let mut h264_cfg = Config::h264(width, height);
+                h264_cfg.pixel_format = enc_cfg.pixel_format;
+                h264_cfg.color = enc_cfg.color;
+                h264_cfg.preset = enc_cfg.preset;
+                h264_cfg.tuning = enc_cfg.tuning;
+                h264_cfg.profile = Profile::H264High;
+                h264_cfg.frame_rate = enc_cfg.frame_rate;
+                h264_cfg.gop_length = enc_cfg.gop_length;
+                h264_cfg.b_frames = enc_cfg.b_frames;
+                h264_cfg.zero_reorder_delay = enc_cfg.zero_reorder_delay;
+                h264_cfg.rate_control = enc_cfg.rate_control;
+                (Encoder::with_d3d11(&h264_cfg, &nv_device)?, VideoCodec::H264)
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         let mut ring = Vec::with_capacity(RING_SIZE);
         for _ in 0..RING_SIZE {
@@ -79,7 +104,12 @@ impl NvencD3d11Encoder {
             ring_cursor: 0,
             width,
             height,
+            codec: actual_codec,
         })
+    }
+
+    pub fn codec(&self) -> VideoCodec {
+        self.codec
     }
 
     /// Returns Annex-B SPS/PPS parameter sets needed by the MP4 muxer's `avcC` box.
