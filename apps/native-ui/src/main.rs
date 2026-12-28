@@ -2965,6 +2965,49 @@ impl PulseNativeApp {
                                 }
                             });
                     }
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Audio Mixing & Multi-Track").strong().color(p.text));
+                    ui.add_space(6.0);
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.settings.system_volume_pct, 0..=200)
+                                .step_by(5.0)
+                                .suffix("%")
+                                .text("System / Game Volume"),
+                        )
+                        .changed();
+                    ui.add_space(6.0);
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut self.settings.mic_volume_pct, 0..=200)
+                                .step_by(5.0)
+                                .suffix("%")
+                                .text("Microphone Gain"),
+                        )
+                        .changed();
+                    ui.add_space(8.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.mic_noise_gate,
+                            "Microphone Noise Gate (cuts background fan & keyboard hum when quiet)",
+                        )
+                        .changed();
+                    ui.add_space(6.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.separate_audio_tracks,
+                            "Separate Audio Tracks (Track 1: System/Game, Track 2: Microphone)",
+                        )
+                        .changed();
+                    ui.label(
+                        RichText::new(
+                            "Saves Game and Mic as two independent 48 kHz AAC tracks in the MP4 for DaVinci Resolve, Premiere, or CapCut.",
+                        )
+                        .size(11.5)
+                        .color(p.muted),
+                    );
                 }
                 SettingsTab::Hotkeys => {
                     ui.label(

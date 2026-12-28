@@ -84,10 +84,22 @@ pub struct AppSettings {
     pub overlay_show_fps: bool,
     #[serde(default = "default_overlay_fps_mode")]
     pub overlay_fps_mode: String, // "capture" | "game_etw"
+    #[serde(default)]
+    pub separate_audio_tracks: bool,
+    #[serde(default = "default_volume_pct")]
+    pub system_volume_pct: u32,
+    #[serde(default = "default_volume_pct")]
+    pub mic_volume_pct: u32,
+    #[serde(default)]
+    pub mic_noise_gate: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_volume_pct() -> u32 {
+    100
 }
 
 fn default_overlay_fps_mode() -> String {
@@ -142,6 +154,10 @@ impl Default for AppSettings {
             notification_sounds: true,
             overlay_show_fps: true,
             overlay_fps_mode: "capture".into(),
+            separate_audio_tracks: false,
+            system_volume_pct: 100,
+            mic_volume_pct: 100,
+            mic_noise_gate: false,
         }
     }
 }
@@ -159,6 +175,8 @@ impl AppSettings {
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_mbps = self.bitrate_mbps.clamp(2, 100);
         self.replay_seconds = self.replay_seconds.clamp(30, 1200);
+        self.system_volume_pct = self.system_volume_pct.min(200);
+        self.mic_volume_pct = self.mic_volume_pct.min(200);
         if !matches!(self.resolution.as_str(), "Native" | "1080p" | "720p") {
             self.resolution = def.resolution;
         }

@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
@@ -372,6 +372,136 @@ impl GpuTextureScaler {
                 .VideoProcessorBlt(&self.processor, &self.output_view, 0, &streams)
         };
         // SAFETY: Always release the temporary `ID3D11VideoProcessorInputView` COM ref after Blt.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
+        }
+        res?;
+        Ok(&self.output_tex)
+    }
+}
+
+/// GPU-accelerated BGRA -> NV12 color converter using Direct3D 11 `ID3D11VideoProcessor`.
+///
+/// Eliminates 100% of CPU RGB->YUV pixel math on AMD AMF / Intel QSV / Media Foundation paths
+/// and cuts staging readback bandwidth by 62.5% (1.5 bytes/px NV12 vs 4 bytes/px BGRA).
+pub struct GpuNv12Converter {
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+    output_tex: ID3D11Texture2D,
+    output_view: ID3D11VideoProcessorOutputView,
+}
+
+impl GpuNv12Converter {
+    pub fn new(d3d: &D3d11Context, width: u32, height: u32, fps: u32) -> Result<Self> {
+        let video_device: ID3D11VideoDevice = d3d.device.cast()?;
+        let video_context: ID3D11VideoContext = d3d.context.cast()?;
+
+        let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: DXGI_RATIONAL {
+                Numerator: fps.max(1),
+                Denominator: 1,
+            },
+            InputWidth: width,
+            InputHeight: height,
+            OutputFrameRate: DXGI_RATIONAL {
+                Numerator: fps.max(1),
+                Denominator: 1,
+            },
+            OutputWidth: width,
+            OutputHeight: height,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        };
+
+        let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc)? };
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0)? };
+
+        let tex_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut output_tex: Option<ID3D11Texture2D> = None;
+        unsafe {
+            d3d.device
+                .CreateTexture2D(&tex_desc, None, Some(&mut output_tex))?;
+        }
+        let output_tex = output_tex.ok_or_else(|| {
+            CaptureError::Pipeline("CreateTexture2D for GPU NV12 converter returned null".into())
+        })?;
+
+        let out_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
+        unsafe {
+            video_device.CreateVideoProcessorOutputView(
+                &output_tex,
+                &enumerator,
+                &out_view_desc,
+                Some(&mut output_view),
+            )?;
+        }
+        let output_view = output_view.ok_or_else(|| {
+            CaptureError::Pipeline("CreateVideoProcessorOutputView (NV12) returned null".into())
+        })?;
+
+        Ok(Self {
+            video_device,
+            video_context,
+            enumerator,
+            processor,
+            output_tex,
+            output_view,
+        })
+    }
+
+    /// Converts a BGRA GPU texture to an NV12 GPU texture completely on GPU.
+    pub fn convert(&self, src_bgra: &ID3D11Texture2D) -> Result<&ID3D11Texture2D> {
+        let in_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        let mut in_view = None;
+        unsafe {
+            self.video_device.CreateVideoProcessorInputView(
+                src_bgra,
+                &self.enumerator,
+                &in_view_desc,
+                Some(&mut in_view),
+            )?;
+        }
+        let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            pInputSurface: std::mem::ManuallyDrop::new(in_view),
+            ..Default::default()
+        }];
+        let res = unsafe {
+            self.video_context
+                .VideoProcessorBlt(&self.processor, &self.output_view, 0, &streams)
+        };
+        // SAFETY: Always release temporary COM ref after Blt.
         unsafe {
             std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
         }

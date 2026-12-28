@@ -79,7 +79,7 @@ impl Default for VideoEncoderConfig {
 pub enum UniversalVideoEncoder {
     #[cfg(target_arch = "x86_64")]
     Nvenc(Box<NvencD3d11Encoder>),
-    MediaFoundation(MfH264Encoder),
+    MediaFoundation(Box<MfH264Encoder>),
 }
 
 impl UniversalVideoEncoder {
@@ -113,7 +113,7 @@ impl UniversalVideoEncoder {
             hw_disabled,
             "Selected Windows Media Foundation H.264 encoder"
         );
-        Ok(Self::MediaFoundation(mf))
+        Ok(Self::MediaFoundation(Box::new(mf)))
     }
 
     pub fn backend_label(&self) -> &'static str {

@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.4.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.4.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.4.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.5.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.5.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.5.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -108,26 +108,26 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/SHA256SUMS.txt).
+All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.4.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-x64-Setup.exe) | NSIS installer. DX12 / Vulkan / OpenGL / WARP fallback, static VC++ runtime, NVENC / AMF / QSV / software H.264, Game-Only privacy mode, Windows startup & chimes |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.4.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.4.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.4.0-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.4.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.5.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-x64-Setup.exe) | NSIS installer. DX12 / Vulkan / OpenGL / WARP fallback, static VC++ runtime, GPU NV12 AMF/QSV + NVENC zero-copy, separate Game & Mic tracks, Game-Only privacy mode |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.5.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, multi-track WASAPI |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.5.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.5.0-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.5.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/PulseCapture-0.5.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.5.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
-## What is new in v0.4.0
+## What is new in v0.5.0
 
-- **Start with Windows (minimized to tray)**: Optional toggle in *Settings -> Storage* writes the per-user Windows Run entry with `--minimized` so Pulse Capture starts quietly in the system tray.
-- **Auto-start Instant Replay**: Optional toggle in *Settings -> Video* arms the rolling replay buffer automatically on launch.
-- **Desktop Capture toggle (Game-Only Privacy Mode)**: Turning off **Desktop Capture** in *Settings -> Video* prevents recording your desktop. Instant Replay arms only when a game window is focused and pauses when you Alt+Tab back to the desktop or a browser.
-- **Notification chimes and overlay banners**: Built-in synthesized audio cues (with a mute toggle and test button in *Settings -> Audio*) and floating overlay banners confirm Replay Save, Record Start/Stop, and Screenshot even inside fullscreen games.
-- **Live FPS counter (Capture FPS or zero-DLL-injection ETW Game FPS)**: Toggleable in *Settings -> Overlay*. Capture FPS works without admin rights; optional Game FPS reads `Microsoft-Windows-DXGI` ETW present events with zero DLL injection (requires Administrator or *Performance Log Users* membership, falling back to Capture FPS otherwise).
+- **Separate Game and Microphone audio tracks**: Optional toggle in *Settings -> Audio* writes System/Game audio and Microphone as two separate 48 kHz AAC tracks in both manual recordings and Instant Replays for DaVinci Resolve, Premiere, or CapCut.
+- **System volume, microphone gain, and noise gate**: Independent `0–200%` sliders plus a smooth RMS microphone noise gate to cut fan and keyboard hum when you are not speaking.
+- **GPU-accelerated BGRA-to-NV12 for AMD AMF and Intel QSV**: Uses Direct3D 11 `ID3D11VideoProcessor` on the GPU instead of CPU color conversion, cutting staging bandwidth by 62.5% and reducing CPU load on non-NVIDIA GPUs.
+- **Lower pacing CPU and recording engine fixes**: Replaced the busy spin-wait with low-CPU yielding, fixed Instant Replay reporting `0 FPS` in the overlay, fixed the recording timer advancing while paused, and switched filenames to millisecond timestamps so rapid screenshots or replay saves never overwrite each other.
+- **Includes all v0.4.0 additions**: Start with Windows (`--minimized` to tray), auto-start Instant Replay, Game-Only Privacy Mode (Desktop Capture toggle), audio save chimes, and live Capture / zero-DLL-injection ETW Game FPS counter.
 
 ---
 

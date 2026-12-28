@@ -19,8 +19,10 @@ pub struct ReplaySnapshot {
     pub height: u16,
     pub fps: u32,
     pub has_audio: bool,
+    pub has_mic_track: bool,
     pub video: Vec<EncodedVideoPacket>,
     pub audio: Vec<EncodedAudioPacket>,
+    pub mic_audio: Vec<EncodedAudioPacket>,
 }
 
 /// GOP-aligned rolling memory buffer for Instant Replay.
@@ -31,8 +33,10 @@ pub struct ReplayRingBuffer {
     height: u16,
     fps: u32,
     has_audio: bool,
+    has_mic_track: bool,
     video: VecDeque<EncodedVideoPacket>,
     audio: VecDeque<EncodedAudioPacket>,
+    mic_audio: VecDeque<EncodedAudioPacket>,
 }
 
 impl ReplayRingBuffer {
@@ -44,6 +48,18 @@ impl ReplayRingBuffer {
         sps_pps: Vec<u8>,
         has_audio: bool,
     ) -> Self {
+        Self::new_with_tracks(max_seconds, width, height, fps, sps_pps, has_audio, false)
+    }
+
+    pub fn new_with_tracks(
+        max_seconds: u32,
+        width: u16,
+        height: u16,
+        fps: u32,
+        sps_pps: Vec<u8>,
+        has_audio: bool,
+        has_mic_track: bool,
+    ) -> Self {
         let clamped_sec = max_seconds.clamp(10, 1200) as u64;
         Self {
             max_duration_90k: clamped_sec * 90_000,
@@ -52,8 +68,14 @@ impl ReplayRingBuffer {
             height,
             fps: fps.max(15),
             has_audio,
+            has_mic_track,
             video: VecDeque::with_capacity(clamped_sec as usize * fps.max(15) as usize),
             audio: VecDeque::with_capacity(clamped_sec as usize * 48),
+            mic_audio: VecDeque::with_capacity(if has_mic_track {
+                clamped_sec as usize * 48
+            } else {
+                0
+            }),
         }
     }
 
@@ -67,6 +89,13 @@ impl ReplayRingBuffer {
             return;
         }
         self.audio.push_back(pkt);
+    }
+
+    pub fn push_mic_audio(&mut self, pkt: EncodedAudioPacket) {
+        if !self.has_mic_track {
+            return;
+        }
+        self.mic_audio.push_back(pkt);
     }
 
     /// Current buffered duration in seconds.
@@ -107,6 +136,13 @@ impl ReplayRingBuffer {
                 while let Some(a) = self.audio.front() {
                     if a.pts_48k + a.duration_48k as u64 <= cutoff_48k {
                         self.audio.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                while let Some(m) = self.mic_audio.front() {
+                    if m.pts_48k + m.duration_48k as u64 <= cutoff_48k {
+                        self.mic_audio.pop_front();
                     } else {
                         break;
                     }
@@ -154,14 +190,27 @@ impl ReplayRingBuffer {
             })
             .collect();
 
+        let mic_audio: Vec<EncodedAudioPacket> = self
+            .mic_audio
+            .iter()
+            .filter(|a| a.pts_48k >= base_a_48k)
+            .map(|a| EncodedAudioPacket {
+                data: a.data.clone(),
+                pts_48k: a.pts_48k.saturating_sub(base_a_48k),
+                duration_48k: a.duration_48k,
+            })
+            .collect();
+
         Ok(ReplaySnapshot {
             sps_pps: self.sps_pps.clone(),
             width: self.width,
             height: self.height,
             fps: self.fps,
             has_audio: self.has_audio && !audio.is_empty(),
+            has_mic_track: self.has_mic_track && !mic_audio.is_empty(),
             video,
             audio,
+            mic_audio,
         })
     }
 }
@@ -176,13 +225,21 @@ pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Re
     let default_step = (90_000 / snapshot.fps.max(15)) as u64;
     let end_pts_90k = last_pts_90k + default_step;
 
-    let mut muxer = PulseMp4Muxer::create(
+    let audio_tracks = if snapshot.has_audio && snapshot.has_mic_track {
+        2
+    } else if snapshot.has_audio {
+        1
+    } else {
+        0
+    };
+
+    let mut muxer = PulseMp4Muxer::create_with_audio_tracks(
         output_path,
         snapshot.width,
         snapshot.height,
         snapshot.fps,
         &snapshot.sps_pps,
-        snapshot.has_audio,
+        audio_tracks,
     )?;
 
     for pkt in snapshot.video {
@@ -190,6 +247,9 @@ pub fn write_replay_snapshot(snapshot: ReplaySnapshot, output_path: &Path) -> Re
     }
     for pkt in &snapshot.audio {
         muxer.write_audio(pkt)?;
+    }
+    for pkt in &snapshot.mic_audio {
+        muxer.write_mic_audio(pkt)?;
     }
 
     let (total_v_90k, _) = muxer.finish(end_pts_90k)?;

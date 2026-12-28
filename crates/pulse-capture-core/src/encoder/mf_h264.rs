@@ -10,7 +10,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_STAGING, ID3D11Resource, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaBuffer, IMFSample, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
@@ -26,14 +28,17 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows_core::Interface;
 
-use crate::d3d11::D3d11Context;
+use crate::d3d11::{D3d11Context, GpuNv12Converter};
 use crate::encoder::{EncodedVideoPacket, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 
 /// Universal Windows Media Foundation H.264 encoder (AMD AMF / Intel QSV HW or Software fallback).
+/// Uses GPU `ID3D11VideoProcessor` BGRA->NV12 conversion when supported (eliminating CPU color math),
+/// with automatic fallback to CPU conversion on software/WARP adapters.
 pub struct MfH264Encoder {
     mft: IMFTransform,
     d3d: D3d11Context,
+    gpu_nv12: Option<GpuNv12Converter>,
     staging: ID3D11Texture2D,
     nv12_buf: Vec<u8>,
     width: u32,
@@ -86,12 +91,19 @@ impl MfH264Encoder {
                     configure_h264_mft(false, width, height, fps, cfg.bitrate_bps)?
                 };
 
+            // Try GPU BGRA->NV12 converter first (cuts bandwidth by 62.5% & removes 100% of CPU pixel math).
+            let gpu_nv12 = GpuNv12Converter::new(d3d, width, height, fps).ok();
+            let staging_format = if gpu_nv12.is_some() {
+                DXGI_FORMAT_NV12
+            } else {
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            };
             let staging_desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
                 Height: height,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: staging_format,
                 SampleDesc: DXGI_SAMPLE_DESC {
                     Count: 1,
                     Quality: 0,
@@ -102,18 +114,36 @@ impl MfH264Encoder {
                 MiscFlags: 0,
             };
             let mut staging: Option<ID3D11Texture2D> = None;
-            unsafe {
+            let staging_ok = unsafe {
                 d3d.device
-                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
-            }
-            let staging = staging.ok_or_else(|| {
-                CaptureError::Pipeline("CreateTexture2D returned null staging texture".into())
-            })?;
+                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+            };
+            let (gpu_nv12, staging) = if staging_ok.is_ok()
+                && let Some(s) = staging
+            {
+                (gpu_nv12, s)
+            } else {
+                // Fallback to BGRA staging if NV12 staging texture is unsupported.
+                let fallback_desc = D3D11_TEXTURE2D_DESC {
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    ..staging_desc
+                };
+                let mut fb_staging: Option<ID3D11Texture2D> = None;
+                unsafe {
+                    d3d.device
+                        .CreateTexture2D(&fallback_desc, None, Some(&mut fb_staging))?;
+                }
+                let s = fb_staging.ok_or_else(|| {
+                    CaptureError::Pipeline("CreateTexture2D returned null staging texture".into())
+                })?;
+                (None, s)
+            };
 
             let nv12_size = (width as usize * height as usize * 3) / 2;
             Ok(Self {
                 mft,
                 d3d: d3d.clone(),
+                gpu_nv12,
                 staging,
                 nv12_buf: vec![0u8; nv12_size],
                 width,
@@ -162,41 +192,76 @@ impl MfH264Encoder {
         src_texture: &ID3D11Texture2D,
         pts_90k: u64,
     ) -> Result<Vec<EncodedVideoPacket>> {
-        // Copy BGRA capture texture into staging and convert BGRA -> NV12.
-        let src_res: ID3D11Resource = src_texture.cast()?;
         let dst_res: ID3D11Resource = self.staging.cast()?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
 
-        unsafe {
-            let src_box = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: self.width,
-                bottom: self.height,
-                back: 1,
-            };
-            self.d3d.context.CopySubresourceRegion(
-                &dst_res,
-                0,
-                0,
-                0,
-                0,
-                &src_res,
-                0,
-                Some(&src_box),
-            );
-            self.d3d
-                .context
-                .Map(&dst_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
-            bgra_to_nv12(
-                mapped.pData as *const u8,
-                mapped.RowPitch as usize,
-                self.width as usize,
-                self.height as usize,
-                &mut self.nv12_buf,
-            );
-            self.d3d.context.Unmap(&dst_res, 0);
+        if let Some(ref conv) = self.gpu_nv12 {
+            // Fast GPU BGRA->NV12 path: GPU does 100% of color conversion; CPU copies compact NV12 rows.
+            let nv12_gpu = conv.convert(src_texture)?;
+            let nv12_res: ID3D11Resource = nv12_gpu.cast()?;
+            unsafe {
+                self.d3d.context.CopyResource(&dst_res, &nv12_res);
+                self.d3d
+                    .context
+                    .Map(&dst_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                let pitch = mapped.RowPitch as usize;
+                let base = mapped.pData as *const u8;
+                let w = self.width as usize;
+                let h = self.height as usize;
+                let y_size = w * h;
+                let uv_h = h / 2;
+                let (y_dst, uv_dst) = self.nv12_buf.split_at_mut(y_size);
+                for row in 0..h {
+                    std::ptr::copy_nonoverlapping(
+                        base.add(row * pitch),
+                        y_dst.as_mut_ptr().add(row * w),
+                        w,
+                    );
+                }
+                let uv_base = base.add(h * pitch);
+                for row in 0..uv_h {
+                    std::ptr::copy_nonoverlapping(
+                        uv_base.add(row * pitch),
+                        uv_dst.as_mut_ptr().add(row * w),
+                        w,
+                    );
+                }
+                self.d3d.context.Unmap(&dst_res, 0);
+            }
+        } else {
+            // Fallback CPU BGRA->NV12 path (e.g. WARP software adapter).
+            let src_res: ID3D11Resource = src_texture.cast()?;
+            unsafe {
+                let src_box = windows::Win32::Graphics::Direct3D11::D3D11_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: self.width,
+                    bottom: self.height,
+                    back: 1,
+                };
+                self.d3d.context.CopySubresourceRegion(
+                    &dst_res,
+                    0,
+                    0,
+                    0,
+                    0,
+                    &src_res,
+                    0,
+                    Some(&src_box),
+                );
+                self.d3d
+                    .context
+                    .Map(&dst_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                bgra_to_nv12(
+                    mapped.pData as *const u8,
+                    mapped.RowPitch as usize,
+                    self.width as usize,
+                    self.height as usize,
+                    &mut self.nv12_buf,
+                );
+                self.d3d.context.Unmap(&dst_res, 0);
+            }
         }
         self.host_bytes_copied += self.nv12_buf.len() as u64;
 
