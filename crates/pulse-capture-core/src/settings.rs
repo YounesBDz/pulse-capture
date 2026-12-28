@@ -70,6 +70,28 @@ pub struct AppSettings {
     pub theme: String,
     pub first_run_complete: bool,
     pub hotkeys: HotkeySettings,
+    #[serde(default)]
+    pub start_with_windows: bool,
+    #[serde(default = "default_true")]
+    pub start_minimized_to_tray: bool,
+    #[serde(default)]
+    pub auto_start_replay: bool,
+    #[serde(default = "default_true")]
+    pub desktop_capture_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notification_sounds: bool,
+    #[serde(default = "default_true")]
+    pub overlay_show_fps: bool,
+    #[serde(default = "default_overlay_fps_mode")]
+    pub overlay_fps_mode: String, // "capture" | "game_etw"
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_overlay_fps_mode() -> String {
+    "capture".into()
 }
 
 fn default_capture_mode() -> String {
@@ -113,6 +135,13 @@ impl Default for AppSettings {
             theme: "dark".into(),
             first_run_complete: false,
             hotkeys: HotkeySettings::default(),
+            start_with_windows: false,
+            start_minimized_to_tray: true,
+            auto_start_replay: false,
+            desktop_capture_enabled: true,
+            notification_sounds: true,
+            overlay_show_fps: true,
+            overlay_fps_mode: "capture".into(),
         }
     }
 }
@@ -144,6 +173,9 @@ impl AppSettings {
         }
         if !matches!(self.theme.as_str(), "dark" | "light") {
             self.theme = def.theme;
+        }
+        if !matches!(self.overlay_fps_mode.as_str(), "capture" | "game_etw") {
+            self.overlay_fps_mode = def.overlay_fps_mode;
         }
         if self.output_dir.trim().is_empty() {
             self.output_dir = def.output_dir;

@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.2-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.2-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.2-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.4.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.4.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.4.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -108,16 +108,26 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/SHA256SUMS.txt).
+All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.3.2-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-x64-Setup.exe) | NSIS installer. Automatic DX12 / Vulkan / OpenGL / WARP software fallback, static VC++ runtime, NVENC / AMF / QSV / software H.264 |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.2-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.2-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.3.2-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.2-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.4.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-x64-Setup.exe) | NSIS installer. DX12 / Vulkan / OpenGL / WARP fallback, static VC++ runtime, NVENC / AMF / QSV / software H.264, Game-Only privacy mode, Windows startup & chimes |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.4.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, WASAPI |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.4.0-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.4.0-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.4.0-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/PulseCapture-0.4.0-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.4.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+
+---
+
+## What is new in v0.4.0
+
+- **Start with Windows (minimized to tray)**: Optional toggle in *Settings -> Storage* writes the per-user Windows Run entry with `--minimized` so Pulse Capture starts quietly in the system tray.
+- **Auto-start Instant Replay**: Optional toggle in *Settings -> Video* arms the rolling replay buffer automatically on launch.
+- **Desktop Capture toggle (Game-Only Privacy Mode)**: Turning off **Desktop Capture** in *Settings -> Video* prevents recording your desktop. Instant Replay arms only when a game window is focused and pauses when you Alt+Tab back to the desktop or a browser.
+- **Notification chimes and overlay banners**: Built-in synthesized audio cues (with a mute toggle and test button in *Settings -> Audio*) and floating overlay banners confirm Replay Save, Record Start/Stop, and Screenshot even inside fullscreen games.
+- **Live FPS counter (Capture FPS or zero-DLL-injection ETW Game FPS)**: Toggleable in *Settings -> Overlay*. Capture FPS works without admin rights; optional Game FPS reads `Microsoft-Windows-DXGI` ETW present events with zero DLL injection (requires Administrator or *Performance Log Users* membership, falling back to Capture FPS otherwise).
 
 ---
 
@@ -134,8 +144,9 @@ pulse-capture-native.exe --renderer vulkan
 pulse-capture-native.exe --renderer opengl
 pulse-capture-native.exe --renderer software
 
-# Disable hardware encoders (force software H.264) or bypass single-instance lock
+# Disable hardware encoders, start minimized to tray, or bypass single-instance lock
 pulse-capture-native.exe --no-hw-enc
+pulse-capture-native.exe --minimized
 pulse-capture-native.exe --allow-multiple
 ```
 

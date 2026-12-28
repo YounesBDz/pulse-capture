@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
+mod fps_etw;
+mod game_detect;
 mod hotkeys;
 mod icons;
 mod player;
+mod sound;
 mod startup;
 mod theme;
 mod tray;
@@ -121,12 +125,20 @@ struct PulseNativeApp {
     startup_rx: Receiver<StartupProbeMsg>,
     pending_replay_auto_arm: bool,
     first_frame_logged: bool,
+    start_minimized_pending: bool,
 
     // Native Floating Overlay state (multi-viewport, zero extra processes)
     overlay_pinned: bool,
     overlay_flash_until: Option<Instant>,
+    overlay_banner: Option<(String, Instant)>,
     overlay_compact: bool,
     overlay_needs_reposition: bool,
+
+    // Game-Only Privacy Mode & Zero-DLL-Injection ETW FPS Monitor
+    detected_game: Option<game_detect::ForegroundGame>,
+    active_game_replay_hwnd: Option<isize>,
+    last_game_scan: Instant,
+    etw_fps: fps_etw::EtwFpsMonitor,
 
     // Real Win32 Global Hotkeys
     egui_ctx: egui::Context,
@@ -153,7 +165,7 @@ struct PulseNativeApp {
 }
 
 impl PulseNativeApp {
-    fn new(cc: &eframe::CreationContext<'_>, renderer_label: &str) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, renderer_label: &str, start_minimized: bool) -> Self {
         // Graphics initialization succeeded; re-enable modal panic dialogs for any runtime panic.
         startup::set_renderer_probe_mode(false);
         startup::log_step(&format!(
@@ -170,13 +182,25 @@ impl PulseNativeApp {
         setup_fonts(&cc.egui_ctx);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
 
-        let settings = AppSettings::load();
+        let mut settings = AppSettings::load();
+        // Sync Windows Startup checkbox with the actual HKCU\...\Run registry entry.
+        settings.start_with_windows = autostart::is_enabled();
         startup::log_step(&format!(
-            "Settings loaded (theme={}, replay_enabled={}, output_dir={})",
-            settings.theme, settings.replay_enabled, settings.output_dir
+            "Settings loaded (theme={}, replay_enabled={}, auto_replay={}, desktop_capture={}, start_minimized={}, output_dir={})",
+            settings.theme,
+            settings.replay_enabled,
+            settings.auto_start_replay,
+            settings.desktop_capture_enabled,
+            start_minimized,
+            settings.output_dir
         ));
         let engine = RecordingEngine::new();
-        let pending_replay_auto_arm = settings.replay_enabled;
+        let pending_replay_auto_arm = settings.replay_enabled || settings.auto_start_replay;
+        let etw_fps = if settings.overlay_fps_mode == "game_etw" {
+            fps_etw::EtwFpsMonitor::start()
+        } else {
+            fps_etw::EtwFpsMonitor::inactive()
+        };
 
         // Instant non-blocking telemetry init — GPU/NVENC detection runs on background thread
         // so missing/broken GPU drivers or encoders can NEVER block or crash window startup.
@@ -308,10 +332,16 @@ impl PulseNativeApp {
             startup_rx,
             pending_replay_auto_arm,
             first_frame_logged: false,
+            start_minimized_pending: start_minimized,
             overlay_pinned: false,
             overlay_flash_until: None,
+            overlay_banner: None,
             overlay_compact: false,
             overlay_needs_reposition: true,
+            detected_game: None,
+            active_game_replay_hwnd: None,
+            last_game_scan: Instant::now() - Duration::from_secs(5),
+            etw_fps,
             egui_ctx,
             hotkey_tx,
             hotkey_rx,
@@ -319,7 +349,7 @@ impl PulseNativeApp {
             _tray: tray,
             tray_rx,
             allow_exit: false,
-            is_hidden_to_tray: false,
+            is_hidden_to_tray: start_minimized,
             audio_wave_bars: [0.0; 32],
             last_wave_tick: Instant::now(),
             show_first_run,
@@ -738,12 +768,51 @@ impl PulseNativeApp {
         }
     }
 
+    fn flash_overlay_banner(&mut self, text: impl Into<String>, ms: u64) {
+        self.overlay_banner = Some((text.into(), Instant::now() + Duration::from_millis(ms)));
+        self.flash_overlay(ms);
+    }
+
+    fn effective_capture_settings_for_privacy(
+        &self,
+    ) -> std::result::Result<AppSettings, &'static str> {
+        if self.settings.desktop_capture_enabled {
+            return Ok(self.settings.clone());
+        }
+        // Game-Only Privacy Mode: never capture the raw desktop monitor.
+        if let Some(ref game) = self.detected_game {
+            let mut s = self.settings.clone();
+            s.capture_mode = "window".into();
+            s.window_hwnd = Some(game.hwnd);
+            s.window_title = Some(game.title.clone());
+            return Ok(s);
+        }
+        if self.settings.capture_mode == "window" && self.settings.window_hwnd.is_some() {
+            return Ok(self.settings.clone());
+        }
+        Err("Desktop Capture is OFF — focus a game window, pick Window mode, or enable Desktop Capture")
+    }
+
+    fn sync_etw_monitor(&mut self) {
+        if self.settings.overlay_fps_mode == "game_etw" {
+            if matches!(self.etw_fps.state(), fps_etw::EtwFpsState::Inactive) {
+                self.etw_fps = fps_etw::EtwFpsMonitor::start();
+            }
+        } else if !matches!(self.etw_fps.state(), fps_etw::EtwFpsState::Inactive) {
+            self.etw_fps = fps_etw::EtwFpsMonitor::inactive();
+        }
+    }
+
     fn toggle_record(&mut self, p: Palette) {
         if self.engine.is_recording() {
             match self.engine.stop_recording() {
                 Ok(info) => {
                     self.refresh_clips();
-                    self.flash_overlay(3000);
+                    sound::play_cue(sound::SoundCue::RecordStop, self.settings.notification_sounds);
+                    self.flash_overlay_banner(
+                        format!("✓ Saved ({:.1}s)", info.duration_sec),
+                        3000,
+                    );
                     self.push_toast(
                         "Recording saved",
                         format!(
@@ -756,10 +825,25 @@ impl PulseNativeApp {
                 Err(e) => self.push_toast("Stop failed", e.to_string(), p.recording),
             }
         } else {
-            match self.engine.start_recording(&self.settings) {
+            let eff = match self.effective_capture_settings_for_privacy() {
+                Ok(s) => s,
+                Err(msg) => {
+                    self.push_toast("Desktop Capture OFF", msg, p.warning);
+                    return;
+                }
+            };
+            match self.engine.start_recording(&eff) {
                 Ok(_) => {
+                    sound::play_cue(sound::SoundCue::RecordStart, self.settings.notification_sounds);
                     self.flash_overlay(4000);
-                    self.push_toast("Recording started", "Hardware capture active", p.accent);
+                    let detail = if self.settings.desktop_capture_enabled {
+                        "Hardware capture active".into()
+                    } else if let Some(ref t) = eff.window_title {
+                        format!("Game-only capture: {t}")
+                    } else {
+                        "Game-only window capture active".into()
+                    };
+                    self.push_toast("Recording started", detail, p.accent);
                 }
                 Err(e) => self.push_toast("Start failed", e.to_string(), p.recording),
             }
@@ -768,9 +852,21 @@ impl PulseNativeApp {
 
     fn save_replay_now(&mut self, p: Palette) {
         if !self.engine.is_replay_active() {
-            match self.engine.start_replay(&self.settings) {
+            let eff = match self.effective_capture_settings_for_privacy() {
+                Ok(s) => s,
+                Err(msg) => {
+                    self.push_toast("Game-Only Privacy Mode", msg, p.warning);
+                    return;
+                }
+            };
+            match self.engine.start_replay(&eff) {
                 Ok(()) => {
                     self.settings.replay_enabled = true;
+                    self.active_game_replay_hwnd = if !self.settings.desktop_capture_enabled {
+                        eff.window_hwnd
+                    } else {
+                        None
+                    };
                     self.save_settings();
                     self.flash_overlay(2500);
                     self.push_toast(
@@ -786,7 +882,11 @@ impl PulseNativeApp {
         match self.engine.save_replay(&self.settings) {
             Ok(info) => {
                 self.refresh_clips();
-                self.flash_overlay(3000);
+                sound::play_cue(sound::SoundCue::ReplaySaved, self.settings.notification_sounds);
+                self.flash_overlay_banner(
+                    format!("✓ Replay Saved ({:.0}s)", info.duration_sec),
+                    3200,
+                );
                 self.push_toast(
                     "Instant Replay saved!",
                     format!(
@@ -802,9 +902,18 @@ impl PulseNativeApp {
     }
 
     fn take_screenshot_now(&mut self, p: Palette) {
-        match self.engine.take_screenshot(&self.settings) {
+        let eff = match self.effective_capture_settings_for_privacy() {
+            Ok(s) => s,
+            Err(msg) => {
+                self.push_toast("Desktop Capture OFF", msg, p.warning);
+                return;
+            }
+        };
+        match self.engine.take_screenshot(&eff) {
             Ok(path) => {
                 self.refresh_clips();
+                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                self.flash_overlay_banner("✓ Screenshot Saved", 2200);
                 self.push_toast("Screenshot saved", file_name_only(&path), p.success);
             }
             Err(e) => self.push_toast("Screenshot failed", e.to_string(), p.recording),
@@ -834,6 +943,53 @@ impl PulseNativeApp {
             return;
         }
         self.last_poll = Instant::now();
+
+        // Foreground game detection (zero DLL injection) for Game-Only Privacy Mode & ETW FPS.
+        if self.last_game_scan.elapsed() >= Duration::from_secs(1) {
+            self.last_game_scan = Instant::now();
+            self.detected_game = game_detect::detect_foreground_game();
+
+            if let Some(ref game) = self.detected_game {
+                self.etw_fps.set_target_pid(game.pid);
+            } else {
+                self.etw_fps.set_target_pid(0);
+            }
+
+            // Game-Only Privacy Mode: auto-arm Instant Replay ONLY when a game is focused,
+            // and stop buffering the moment the user leaves the game back to desktop.
+            if !self.settings.desktop_capture_enabled && !self.engine.is_recording() {
+                let want_replay = self.settings.auto_start_replay || self.settings.replay_enabled;
+                match (&self.detected_game, want_replay) {
+                    (Some(game), true) => {
+                        if self.active_game_replay_hwnd != Some(game.hwnd)
+                            || !self.engine.is_replay_active()
+                        {
+                            self.engine.stop_replay();
+                            let mut game_cfg = self.settings.clone();
+                            game_cfg.capture_mode = "window".into();
+                            game_cfg.window_hwnd = Some(game.hwnd);
+                            game_cfg.window_title = Some(game.title.clone());
+                            if self.engine.start_replay(&game_cfg).is_ok() {
+                                self.active_game_replay_hwnd = Some(game.hwnd);
+                                startup::log_step(&format!(
+                                    "Game-Only Instant Replay armed for '{}' ({})",
+                                    game.title, game.exe_name
+                                ));
+                            }
+                        }
+                    }
+                    (None, _) if self.active_game_replay_hwnd.is_some() => {
+                        self.engine.stop_replay();
+                        self.active_game_replay_hwnd = None;
+                        startup::log_step(
+                            "Game-Only Privacy Mode: game unfocused, paused Instant Replay buffer",
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let host_bytes = self
             .engine
             .counters
@@ -886,9 +1042,27 @@ impl PulseNativeApp {
 
         let is_rec = self.telemetry.recording;
         let is_paused = self.telemetry.paused;
+        let is_replay = self.telemetry.replay_active;
         let elapsed = self.telemetry.elapsed_sec;
         let live_fps = self.telemetry.live_fps;
         let compact = self.overlay_compact;
+        let show_fps = self.settings.overlay_show_fps;
+        let etw_game_fps = if self.settings.overlay_fps_mode == "game_etw" {
+            self.etw_fps.current_fps()
+        } else {
+            None
+        };
+        let desktop_capture_on = self.settings.desktop_capture_enabled;
+        let banner_text = self.overlay_banner.as_ref().and_then(|(txt, exp)| {
+            if Instant::now() < *exp {
+                Some(txt.clone())
+            } else {
+                None
+            }
+        });
+        if banner_text.is_none() {
+            self.overlay_banner = None;
+        }
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("pulse_overlay"), builder, |ov_ctx, _| {
             apply_visuals(ov_ctx, true);
@@ -942,15 +1116,25 @@ impl PulseNativeApp {
                             );
                         }
                         ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
+                        let status_text = if let Some(ref b) = banner_text {
+                            b.clone()
+                        } else if is_rec {
+                            format_duration(elapsed)
+                        } else if is_replay {
+                            "REPLAY".into()
+                        } else {
+                            "READY".into()
+                        };
+                        let status_color = if banner_text.is_some() {
+                            DARK.success
+                        } else {
+                            DARK.text
+                        };
                         let status_resp = ui.add(
                             egui::Label::new(
-                                RichText::new(if is_rec {
-                                    format_duration(elapsed)
-                                } else {
-                                    "READY".into()
-                                })
-                                .font(sora_font(13.5))
-                                .color(DARK.text),
+                                RichText::new(status_text)
+                                    .font(sora_font(13.5))
+                                    .color(status_color),
                             )
                             .sense(egui::Sense::drag()),
                         );
@@ -958,13 +1142,23 @@ impl PulseNativeApp {
                             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                         }
 
-                        if !compact {
+                        if !compact && banner_text.is_none() {
                             let sub = if is_paused {
                                 "PAUSED".into()
-                            } else if is_rec {
-                                format!("{:.0} FPS", live_fps)
+                            } else if show_fps {
+                                if let Some(gfps) = etw_game_fps {
+                                    format!("{:.0} GAME FPS", gfps)
+                                } else if is_rec || is_replay {
+                                    format!("{:.0} FPS", live_fps)
+                                } else if !desktop_capture_on {
+                                    "GAME ONLY".into()
+                                } else {
+                                    "READY".into()
+                                }
+                            } else if !desktop_capture_on {
+                                "GAME ONLY".into()
                             } else {
-                                "NVENC".into()
+                                "READY".into()
                             };
                             let sub_resp = ui.add(
                                 egui::Label::new(RichText::new(sub).size(11.5).color(DARK.muted))
@@ -1050,6 +1244,12 @@ impl eframe::App for PulseNativeApp {
         if !self.first_frame_logged {
             self.first_frame_logged = true;
             startup::log_step("First UI frame rendered");
+            if self.start_minimized_pending && self._tray.is_some() {
+                self.start_minimized_pending = false;
+                self.is_hidden_to_tray = true;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                startup::log_step("Started minimized to system tray (--minimized)");
+            }
         }
 
         // Drain non-blocking background startup probe results
@@ -1063,17 +1263,23 @@ impl eframe::App for PulseNativeApp {
                     self.gpu = gpu;
                     if self.pending_replay_auto_arm {
                         self.pending_replay_auto_arm = false;
-                        if let Err(e) = self.engine.start_replay(&self.settings) {
-                            startup::log_step(&format!("Instant Replay auto-arm failed: {e}"));
-                            self.settings.replay_enabled = false;
-                            let _ = self.settings.save();
-                            self.push_toast(
-                                "Instant Replay disabled",
-                                format!("Could not auto-arm on startup: {e}"),
-                                DARK.warning,
-                            );
+                        if self.settings.desktop_capture_enabled {
+                            if let Err(e) = self.engine.start_replay(&self.settings) {
+                                startup::log_step(&format!("Instant Replay auto-arm failed: {e}"));
+                                self.settings.replay_enabled = false;
+                                let _ = self.settings.save();
+                                self.push_toast(
+                                    "Instant Replay disabled",
+                                    format!("Could not auto-arm on startup: {e}"),
+                                    DARK.warning,
+                                );
+                            } else {
+                                startup::log_step("Instant Replay auto-armed successfully");
+                            }
                         } else {
-                            startup::log_step("Instant Replay auto-armed successfully");
+                            startup::log_step(
+                                "Game-Only Privacy Mode active: Instant Replay will arm automatically when a game opens",
+                            );
                         }
                     }
                 }
@@ -1132,6 +1338,12 @@ impl eframe::App for PulseNativeApp {
                 500
             };
             ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+        } else if (!self.settings.desktop_capture_enabled
+            && (self.settings.auto_start_replay || self.settings.replay_enabled))
+            || self.overlay_pinned
+            || self.overlay_flash_until.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(1000));
         }
 
         let ui_time = ctx.input(|i| i.time);
@@ -2593,8 +2805,75 @@ impl PulseNativeApp {
                         ui.label("Active Video Encoder:");
                         ui.label(RichText::new(active_engine).strong().color(p.accent));
                     });
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Privacy & Instant Replay Automation").strong().color(p.text));
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.desktop_capture_enabled,
+                            "Desktop Capture (uncheck for Game-Only Privacy Mode)",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                        if !self.settings.desktop_capture_enabled && self.engine.is_replay_active() {
+                            self.engine.stop_replay();
+                            self.active_game_replay_hwnd = None;
+                            self.push_toast(
+                                "Game-Only Privacy Mode ON",
+                                "Desktop won't be recorded; replay auto-arms when a game opens",
+                                p.accent,
+                            );
+                        }
+                    }
+                    let privacy_note = if self.settings.desktop_capture_enabled {
+                        "Full monitor & desktop recording allowed."
+                    } else if let Some(ref g) = self.detected_game {
+                        &format!("Game-Only active — detected: {} ({})", g.title, g.exe_name)
+                    } else {
+                        "Game-Only active — pauses replay on desktop and records only games."
+                    };
+                    ui.label(RichText::new(privacy_note).size(11.5).color(p.muted));
+                    ui.add_space(8.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.auto_start_replay,
+                            "Auto-start Instant Replay when Pulse Capture launches",
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                        if self.settings.auto_start_replay
+                            && self.settings.desktop_capture_enabled
+                            && !self.engine.is_replay_active()
+                            && self.engine.start_replay(&self.settings).is_ok()
+                        {
+                            self.settings.replay_enabled = true;
+                            self.push_toast(
+                                "Instant Replay armed",
+                                "Will auto-start every launch",
+                                p.success,
+                            );
+                        }
+                    }
                 }
                 SettingsTab::Audio => {
+                    ui.horizontal(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut self.settings.notification_sounds,
+                                "Notification Sounds (chime on Replay Save, Record Start/Stop, Screenshot)",
+                            )
+                            .changed();
+                        if ui.small_button("🔊 Test Chime").clicked() {
+                            sound::play_cue(sound::SoundCue::ReplaySaved, true);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         changed |= ui
                             .checkbox(
@@ -2761,6 +3040,57 @@ impl PulseNativeApp {
                         self.restart_replay_if_active(p);
                     }
                     ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Windows Startup").strong().color(p.text));
+                    ui.add_space(6.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.start_with_windows,
+                            "Start Pulse Capture automatically when Windows boots",
+                        )
+                        .changed()
+                    {
+                        match autostart::set_enabled(
+                            self.settings.start_with_windows,
+                            self.settings.start_minimized_to_tray,
+                        ) {
+                            Ok(()) => {
+                                changed = true;
+                                self.push_toast(
+                                    if self.settings.start_with_windows {
+                                        "Windows Startup enabled"
+                                    } else {
+                                        "Windows Startup disabled"
+                                    },
+                                    if self.settings.start_with_windows
+                                        && self.settings.start_minimized_to_tray
+                                    {
+                                        "Will launch silently in the system tray"
+                                    } else {
+                                        "Registry startup entry updated"
+                                    },
+                                    p.success,
+                                );
+                            }
+                            Err(e) => {
+                                self.settings.start_with_windows = autostart::is_enabled();
+                                self.push_toast("Startup toggle failed", e, p.recording);
+                            }
+                        }
+                    }
+                    if self.settings.start_with_windows
+                        && ui
+                            .checkbox(
+                                &mut self.settings.start_minimized_to_tray,
+                                "Start minimized in the system tray (--minimized)",
+                            )
+                            .changed()
+                    {
+                        let _ = autostart::set_enabled(true, self.settings.start_minimized_to_tray);
+                        changed = true;
+                    }
+                    ui.add_space(14.0);
                     if ui.button("Run First-Run Setup Wizard").clicked() {
                         self.test_rec_result = None;
                         self.show_first_run = true;
@@ -2787,6 +3117,62 @@ impl PulseNativeApp {
                             }
                         }
                     });
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    changed |= ui
+                        .checkbox(
+                            &mut self.settings.overlay_show_fps,
+                            "Show Live FPS Counter in Floating Overlay",
+                        )
+                        .changed();
+                    if self.settings.overlay_show_fps {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("FPS Counter Mode:");
+                            for (mode, lbl) in [
+                                ("capture", "Capture FPS (No Admin)"),
+                                ("game_etw", "Game FPS (ETW — Zero DLL Injection)"),
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.settings.overlay_fps_mode,
+                                        mode.into(),
+                                        lbl,
+                                    )
+                                    .clicked()
+                                {
+                                    self.sync_etw_monitor();
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let etw_note = match self.etw_fps.state() {
+                            fps_etw::EtwFpsState::Active => (
+                                "ETW DXGI present monitor active (zero DLL injection).",
+                                p.success,
+                            ),
+                            fps_etw::EtwFpsState::NeedsPermission => (
+                                "Game FPS (ETW) needs Administrator or 'Performance Log Users' permission — falling back to Capture FPS.",
+                                p.warning,
+                            ),
+                            fps_etw::EtwFpsState::Unavailable(err) => {
+                                ui.label(
+                                    RichText::new(format!("ETW unavailable ({err}) — using Capture FPS."))
+                                        .size(11.5)
+                                        .color(p.warning),
+                                );
+                                ("", p.muted)
+                            }
+                            fps_etw::EtwFpsState::Inactive => (
+                                "Shows live capture/encoder framerate without requiring admin privileges.",
+                                p.muted,
+                            ),
+                        };
+                        if !etw_note.0.is_empty() {
+                            ui.label(RichText::new(etw_note.0).size(11.5).color(etw_note.1));
+                        }
+                    }
                 }
             }
             if changed {
@@ -3087,6 +3473,7 @@ struct CliOptions {
     forced_renderer: Option<RendererBackend>,
     disable_hw_encoders: bool,
     allow_multiple: bool,
+    start_minimized: bool,
     show_version: bool,
     show_help: bool,
     parse_error: Option<String>,
@@ -3106,6 +3493,7 @@ fn parse_cli_args(args: &[String]) -> CliOptions {
             "--software" | "--warp" => opts.forced_renderer = Some(RendererBackend::Software),
             "--no-hw-enc" | "--software-encoder" => opts.disable_hw_encoders = true,
             "--allow-multiple" => opts.allow_multiple = true,
+            "--minimized" | "--tray" => opts.start_minimized = true,
             "--renderer" => {
                 if let Some(val) = args.get(i + 1) {
                     if let Some(r) = RendererBackend::parse(val) {
@@ -3139,11 +3527,12 @@ fn parse_cli_args(args: &[String]) -> CliOptions {
     opts
 }
 
-fn build_viewport() -> egui::ViewportBuilder {
+fn build_viewport(start_minimized: bool) -> egui::ViewportBuilder {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Pulse Capture")
         .with_inner_size([1200.0, 780.0])
-        .with_min_inner_size([920.0, 600.0]);
+        .with_min_inner_size([920.0, 600.0])
+        .with_visible(!start_minimized);
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
@@ -3231,30 +3620,30 @@ fn build_wgpu_options(
     }
 }
 
-fn launch_with_backend(backend: RendererBackend) -> Result<(), String> {
+fn launch_with_backend(backend: RendererBackend, start_minimized: bool) -> Result<(), String> {
     use eframe::egui_wgpu::wgpu;
 
     let label = backend.label();
     let options = match backend {
         RendererBackend::Dx12 => eframe::NativeOptions {
-            viewport: build_viewport(),
+            viewport: build_viewport(start_minimized),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: build_wgpu_options(wgpu::Backends::DX12, false, "DirectX 12"),
             ..Default::default()
         },
         RendererBackend::Vulkan => eframe::NativeOptions {
-            viewport: build_viewport(),
+            viewport: build_viewport(start_minimized),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: build_wgpu_options(wgpu::Backends::VULKAN, false, "Vulkan"),
             ..Default::default()
         },
         RendererBackend::OpenGl => eframe::NativeOptions {
-            viewport: build_viewport(),
+            viewport: build_viewport(start_minimized),
             renderer: eframe::Renderer::Glow,
             ..Default::default()
         },
         RendererBackend::Software => eframe::NativeOptions {
-            viewport: build_viewport(),
+            viewport: build_viewport(start_minimized),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: build_wgpu_options(
                 wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
@@ -3269,7 +3658,7 @@ fn launch_with_backend(backend: RendererBackend) -> Result<(), String> {
         eframe::run_native(
             "Pulse Capture",
             options,
-            Box::new(move |cc| Ok(Box::new(PulseNativeApp::new(cc, label)))),
+            Box::new(move |cc| Ok(Box::new(PulseNativeApp::new(cc, label, start_minimized)))),
         )
     }));
 
@@ -3304,7 +3693,7 @@ fn main() -> eframe::Result<()> {
             env!("CARGO_PKG_VERSION")
         );
         println!(
-            "Usage: PulseCapture [--renderer dx12|vulkan|opengl|software] [--dx12|--vulkan|--opengl|--software] [--no-hw-enc] [--allow-multiple] [--help] [--version]"
+            "Usage: PulseCapture [--renderer dx12|vulkan|opengl|software] [--dx12|--vulkan|--opengl|--software] [--no-hw-enc] [--minimized] [--allow-multiple] [--help] [--version]"
         );
         return Ok(());
     }
@@ -3393,7 +3782,7 @@ fn main() -> eframe::Result<()> {
         ));
         startup::set_renderer_probe_mode(has_more_fallbacks);
 
-        match launch_with_backend(backend) {
+        match launch_with_backend(backend, cli.start_minimized) {
             Ok(()) => {
                 startup::set_renderer_probe_mode(false);
                 startup::log_step(&format!(
@@ -3457,9 +3846,14 @@ mod startup_tests {
         let bad = parse_cli_args(&["--renderer".into(), "bogus".into()]);
         assert!(bad.parse_error.is_some());
 
-        let flags = parse_cli_args(&["--no-hw-enc".into(), "--allow-multiple".into()]);
+        let flags = parse_cli_args(&[
+            "--no-hw-enc".into(),
+            "--allow-multiple".into(),
+            "--minimized".into(),
+        ]);
         assert!(flags.disable_hw_encoders);
         assert!(flags.allow_multiple);
+        assert!(flags.start_minimized);
         assert!(flags.parse_error.is_none());
     }
 }
