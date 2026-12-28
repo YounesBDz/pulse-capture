@@ -7,10 +7,30 @@ pub mod mf_h264;
 #[cfg(target_arch = "x86_64")]
 pub mod nvenc;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tracing::info;
 #[cfg(target_arch = "x86_64")]
 use tracing::warn;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+
+static DISABLE_HW_ENCODERS: AtomicBool = AtomicBool::new(false);
+
+/// Forces hardware encoders (NVENC / AMF / QSV) off so Software H.264 is used.
+pub fn set_disable_hw_encoders(disabled: bool) {
+    DISABLE_HW_ENCODERS.store(disabled, Ordering::Relaxed);
+}
+
+/// Returns true if hardware encoders were disabled via CLI flag or `PULSE_CAPTURE_DISABLE_HW_ENC=1`.
+pub fn hw_encoders_disabled() -> bool {
+    if DISABLE_HW_ENCODERS.load(Ordering::Relaxed) {
+        return true;
+    }
+    matches!(
+        std::env::var("PULSE_CAPTURE_DISABLE_HW_ENC").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes")
+    )
+}
 
 #[cfg(target_arch = "x86_64")]
 use crate::d3d11::GpuVendor;
@@ -66,23 +86,31 @@ impl UniversalVideoEncoder {
     /// Opens NVENC zero-copy on NVIDIA x64 GPUs, falling back automatically to Media Foundation
     /// Hardware (AMD AMF / Intel Quick Sync / ARM64) and then Microsoft Software H.264 on any PC.
     pub fn new(d3d: &D3d11Context, cfg: &VideoEncoderConfig) -> Result<Self> {
+        let hw_disabled = hw_encoders_disabled();
+
         #[cfg(target_arch = "x86_64")]
-        if d3d.adapter_info.vendor == GpuVendor::Nvidia {
-            match NvencD3d11Encoder::new(d3d, cfg) {
-                Ok(enc) => {
+        if !hw_disabled && d3d.adapter_info.vendor == GpuVendor::Nvidia {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                NvencD3d11Encoder::new(d3d, cfg)
+            })) {
+                Ok(Ok(enc)) => {
                     info!(gpu = %d3d.adapter_info.name, "Selected NVIDIA NVENC Zero-Copy D3D11 encoder");
                     return Ok(Self::Nvenc(Box::new(enc)));
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     warn!(error = %e, "NVENC unavailable on this NVIDIA GPU; falling back to Media Foundation H.264");
+                }
+                Err(_) => {
+                    warn!("NVENC initialization panicked; falling back to Media Foundation H.264");
                 }
             }
         }
 
-        let mf = MfH264Encoder::new(d3d, cfg)?;
+        let mf = MfH264Encoder::new_with_mode(d3d, cfg, !hw_disabled)?;
         info!(
             gpu = %d3d.adapter_info.name,
             hardware = mf.is_hardware(),
+            hw_disabled,
             "Selected Windows Media Foundation H.264 encoder"
         );
         Ok(Self::MediaFoundation(mf))

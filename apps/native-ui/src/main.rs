@@ -3,6 +3,7 @@
 mod hotkeys;
 mod icons;
 mod player;
+mod startup;
 mod theme;
 mod tray;
 
@@ -74,6 +75,16 @@ struct ThumbResult {
     rgba: Vec<u8>,
 }
 
+enum StartupProbeMsg {
+    Gpu(GpuStatus),
+    Sources(CaptureSources),
+    Audio {
+        outputs: Vec<AudioDeviceInfo>,
+        mics: Vec<AudioDeviceInfo>,
+    },
+    Clips(Vec<ClipItem>),
+}
+
 struct PulseNativeApp {
     engine: RecordingEngine,
     settings: AppSettings,
@@ -106,6 +117,11 @@ struct PulseNativeApp {
     thumb_tx: Sender<ThumbResult>,
     thumb_rx: Receiver<ThumbResult>,
 
+    // Non-blocking background startup probe (GPU/NVENC, sources, audio, clips)
+    startup_rx: Receiver<StartupProbeMsg>,
+    pending_replay_auto_arm: bool,
+    first_frame_logged: bool,
+
     // Native Floating Overlay state (multi-viewport, zero extra processes)
     overlay_pinned: bool,
     overlay_flash_until: Option<Instant>,
@@ -137,44 +153,45 @@ struct PulseNativeApp {
 }
 
 impl PulseNativeApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, renderer_label: &str) -> Self {
+        // Graphics initialization succeeded; re-enable modal panic dialogs for any runtime panic.
+        startup::set_renderer_probe_mode(false);
+        startup::log_step(&format!(
+            "Graphics window created with renderer: {renderer_label}"
+        ));
+        if let Some(ref rs) = cc.wgpu_render_state {
+            let info = rs.adapter.get_info();
+            startup::log_step(&format!(
+                "Active WGPU adapter: {} | Backend: {:?} | Type: {:?} | Driver: {} ({})",
+                info.name, info.backend, info.device_type, info.driver, info.driver_info
+            ));
+        }
+
         setup_fonts(&cc.egui_ctx);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
 
-        let mut settings = AppSettings::load();
+        let settings = AppSettings::load();
+        startup::log_step(&format!(
+            "Settings loaded (theme={}, replay_enabled={}, output_dir={})",
+            settings.theme, settings.replay_enabled, settings.output_dir
+        ));
         let engine = RecordingEngine::new();
-        let mut startup_toast: Option<Toast> = None;
-        if settings.replay_enabled
-            && let Err(e) = engine.start_replay(&settings)
-        {
-            settings.replay_enabled = false;
-            let _ = settings.save();
-            let now = Instant::now();
-            startup_toast = Some(Toast {
-                title: "Instant Replay disabled".into(),
-                detail: format!("Could not auto-arm on startup: {e}"),
-                color: DARK.warning,
-                created: now,
-                expires: now + Duration::from_secs(5),
-            });
-        }
-        let mut telemetry_collector = TelemetryCollector::new();
+        let pending_replay_auto_arm = settings.replay_enabled;
+
+        // Instant non-blocking telemetry init — GPU/NVENC detection runs on background thread
+        // so missing/broken GPU drivers or encoders can NEVER block or crash window startup.
+        let mut telemetry_collector = TelemetryCollector::new_fast();
         let gpu = telemetry_collector.gpu_status();
         let telemetry = telemetry_collector.sample(
             &settings.output_dir,
             0.0,
             false,
             false,
-            engine.is_replay_active(),
-            engine.replay_buffered_sec(),
+            false,
+            0.0,
             0.0,
             0,
         );
-        let sources = capture::enumerate_sources().unwrap_or(CaptureSources {
-            monitors: Vec::new(),
-            windows: Vec::new(),
-        });
-        let clips = scan_clips(&settings);
 
         let egui_ctx = cc.egui_ctx.clone();
         let (hotkey_tx, hotkey_rx) = crossbeam_channel::unbounded();
@@ -183,15 +200,78 @@ impl PulseNativeApp {
             hotkey_tx.clone(),
             egui_ctx.clone(),
         ));
+        startup::log_step("Global hotkey manager started");
 
         let (tray_tx, tray_rx) = crossbeam_channel::unbounded();
         let tray = SystemTrayHandle::create(egui_ctx.clone(), tray_tx);
+        startup::log_step(if tray.is_some() {
+            "System tray icon initialized"
+        } else {
+            "System tray icon skipped/unavailable"
+        });
 
         let (thumb_tx, thumb_rx) = crossbeam_channel::unbounded();
         let (test_rec_tx, test_rec_rx) = crossbeam_channel::unbounded();
+        let (startup_tx, startup_rx) = crossbeam_channel::unbounded();
         let show_first_run = !settings.first_run_complete;
-        let output_audio_devices = enumerate_audio_devices(false);
-        let mic_audio_devices = enumerate_audio_devices(true);
+
+        // Spawn non-blocking background probe for GPU/NVENC, monitors/windows, audio, and clips.
+        let probe_settings = settings.clone();
+        let probe_ctx = egui_ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("pulse-startup-probe".into())
+            .spawn(move || {
+                startup::log_step("Background startup probe started");
+
+                let gpu = std::panic::catch_unwind(pulse_capture_core::telemetry::detect_gpu)
+                    .unwrap_or_else(|_| GpuStatus {
+                        name: "Standard Windows Graphics (Software H.264 Fallback)".into(),
+                        vram_mb: 0,
+                        nvenc_available: false,
+                        zero_copy_ready: false,
+                    });
+                startup::log_step(&format!(
+                    "Background probe: GPU='{}' (VRAM={} MB, NVENC={}, fallback=Software H.264)",
+                    gpu.name, gpu.vram_mb, gpu.nvenc_available
+                ));
+                let _ = startup_tx.send(StartupProbeMsg::Gpu(gpu));
+                probe_ctx.request_repaint();
+
+                let sources = std::panic::catch_unwind(capture::enumerate_sources)
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or(CaptureSources {
+                        monitors: Vec::new(),
+                        windows: Vec::new(),
+                    });
+                startup::log_step(&format!(
+                    "Background probe: {} monitor(s), {} window(s)",
+                    sources.monitors.len(),
+                    sources.windows.len()
+                ));
+                let _ = startup_tx.send(StartupProbeMsg::Sources(sources));
+                probe_ctx.request_repaint();
+
+                let outputs = std::panic::catch_unwind(|| enumerate_audio_devices(false))
+                    .unwrap_or_default();
+                let mics = std::panic::catch_unwind(|| enumerate_audio_devices(true))
+                    .unwrap_or_default();
+                startup::log_step(&format!(
+                    "Background probe: {} audio output(s), {} microphone(s)",
+                    outputs.len(),
+                    mics.len()
+                ));
+                let _ = startup_tx.send(StartupProbeMsg::Audio { outputs, mics });
+                probe_ctx.request_repaint();
+
+                let clips = std::panic::catch_unwind(|| scan_clips(&probe_settings))
+                    .unwrap_or_default();
+                startup::log_step(&format!("Background probe: {} clip(s) indexed", clips.len()));
+                let _ = startup_tx.send(StartupProbeMsg::Clips(clips));
+                probe_ctx.request_repaint();
+            });
+
+        startup::log_step("PulseNativeApp::new completed; entering main UI loop");
 
         Self {
             engine,
@@ -199,8 +279,11 @@ impl PulseNativeApp {
             telemetry_collector,
             gpu,
             telemetry,
-            sources,
-            clips,
+            sources: CaptureSources {
+                monitors: Vec::new(),
+                windows: Vec::new(),
+            },
+            clips: Vec::new(),
             nav: NavTab::Home,
             settings_tab: SettingsTab::Video,
             gallery_filter: GalleryFilter::All,
@@ -209,19 +292,22 @@ impl PulseNativeApp {
             video_player: None,
             trim_start: 0.0,
             trim_end: 0.0,
-            output_audio_devices,
-            mic_audio_devices,
+            output_audio_devices: Vec::new(),
+            mic_audio_devices: Vec::new(),
             renaming_path: None,
             rename_buf: String::new(),
             confirm_delete_path: None,
             confirm_reset_settings: false,
             last_poll: Instant::now(),
-            toast: startup_toast,
+            toast: None,
             logo_tex,
             thumbs: HashMap::new(),
             thumb_requested: HashSet::new(),
             thumb_tx,
             thumb_rx,
+            startup_rx,
+            pending_replay_auto_arm,
+            first_frame_logged: false,
             overlay_pinned: false,
             overlay_flash_until: None,
             overlay_compact: false,
@@ -960,6 +1046,49 @@ impl eframe::App for PulseNativeApp {
         let ctx = ui.ctx().clone();
         let dark = self.settings.theme != "light";
         let p = apply_visuals(&ctx, dark);
+
+        if !self.first_frame_logged {
+            self.first_frame_logged = true;
+            startup::log_step("First UI frame rendered");
+        }
+
+        // Drain non-blocking background startup probe results
+        while let Ok(msg) = self.startup_rx.try_recv() {
+            match msg {
+                StartupProbeMsg::Gpu(gpu) => {
+                    self.telemetry_collector.set_gpu_status(gpu.clone());
+                    self.telemetry.gpu_name = gpu.name.clone();
+                    self.telemetry.gpu_vram_mb = gpu.vram_mb;
+                    self.telemetry.nvenc_available = gpu.nvenc_available;
+                    self.gpu = gpu;
+                    if self.pending_replay_auto_arm {
+                        self.pending_replay_auto_arm = false;
+                        if let Err(e) = self.engine.start_replay(&self.settings) {
+                            startup::log_step(&format!("Instant Replay auto-arm failed: {e}"));
+                            self.settings.replay_enabled = false;
+                            let _ = self.settings.save();
+                            self.push_toast(
+                                "Instant Replay disabled",
+                                format!("Could not auto-arm on startup: {e}"),
+                                DARK.warning,
+                            );
+                        } else {
+                            startup::log_step("Instant Replay auto-armed successfully");
+                        }
+                    }
+                }
+                StartupProbeMsg::Sources(sources) => {
+                    self.sources = sources;
+                }
+                StartupProbeMsg::Audio { outputs, mics } => {
+                    self.output_audio_devices = outputs;
+                    self.mic_audio_devices = mics;
+                }
+                StartupProbeMsg::Clips(clips) => {
+                    self.clips = clips;
+                }
+            }
+        }
 
         // Close-to-tray: intercept window close button (X) when System Tray is active (Windows)
         if ctx.input(|i| i.viewport().close_requested())
@@ -2924,77 +3053,90 @@ fn load_window_icon() -> Option<egui::IconData> {
     })
 }
 
-fn crash_log_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let dir = PathBuf::from(local).join("PulseCapture");
-            let _ = std::fs::create_dir_all(&dir);
-            return dir.join("crash.log");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RendererBackend {
+    Dx12,
+    Vulkan,
+    OpenGl,
+    Software,
+}
+
+impl RendererBackend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dx12 => "wgpu / DirectX 12",
+            Self::Vulkan => "wgpu / Vulkan",
+            Self::OpenGl => "glow / OpenGL",
+            Self::Software => "wgpu / Software (WARP/CPU)",
         }
     }
-    let dir = std::env::temp_dir().join("PulseCapture");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("crash.log")
-}
 
-fn write_crash_log(title: &str, details: &str) -> PathBuf {
-    let path = crash_log_path();
-    let entry = format!(
-        "=== Pulse Capture {} — {title} ===\n{details}\n\n",
-        env!("CARGO_PKG_VERSION")
-    );
-    let _ = std::fs::write(&path, entry);
-    path
-}
-
-#[cfg(windows)]
-fn show_fatal_error_dialog(title: &str, message: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    use windows::core::PCWSTR;
-    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let msg_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let _ = MessageBoxW(
-            None,
-            PCWSTR::from_raw(msg_w.as_ptr()),
-            PCWSTR::from_raw(title_w.as_ptr()),
-            MB_OK | MB_ICONERROR,
-        );
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dx12" | "d3d12" | "directx12" => Some(Self::Dx12),
+            "vulkan" | "vk" => Some(Self::Vulkan),
+            "opengl" | "gl" | "glow" => Some(Self::OpenGl),
+            "software" | "sw" | "warp" | "cpu" => Some(Self::Software),
+            _ => None,
+        }
     }
 }
 
-#[cfg(not(windows))]
-fn show_fatal_error_dialog(title: &str, message: &str) {
-    eprintln!("{title}: {message}");
+#[derive(Debug, Default)]
+struct CliOptions {
+    forced_renderer: Option<RendererBackend>,
+    disable_hw_encoders: bool,
+    allow_multiple: bool,
+    show_version: bool,
+    show_help: bool,
+    parse_error: Option<String>,
 }
 
-fn install_panic_hook() {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown location".into());
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "Unexpected panic".into()
-        };
-        let bt = std::backtrace::Backtrace::force_capture();
-        let details = format!("Panic at {loc}: {payload}\n\nBacktrace:\n{bt}");
-        let log_path = write_crash_log("Startup / Runtime Panic", &details);
-        let msg = format!(
-            "Pulse Capture encountered an unexpected error and had to close.\n\n\
-             Error: {payload}\nLocation: {loc}\n\n\
-             A crash report was saved to:\n{}",
-            log_path.display()
-        );
-        show_fatal_error_dialog("Pulse Capture — Error", &msg);
-        prev(info);
-    }));
+fn parse_cli_args(args: &[String]) -> CliOptions {
+    let mut opts = CliOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--version" | "-V" => opts.show_version = true,
+            "--help" | "-h" => opts.show_help = true,
+            "--dx12" => opts.forced_renderer = Some(RendererBackend::Dx12),
+            "--vulkan" => opts.forced_renderer = Some(RendererBackend::Vulkan),
+            "--opengl" | "--glow" => opts.forced_renderer = Some(RendererBackend::OpenGl),
+            "--software" | "--warp" => opts.forced_renderer = Some(RendererBackend::Software),
+            "--no-hw-enc" | "--software-encoder" => opts.disable_hw_encoders = true,
+            "--allow-multiple" => opts.allow_multiple = true,
+            "--renderer" => {
+                if let Some(val) = args.get(i + 1) {
+                    if let Some(r) = RendererBackend::parse(val) {
+                        opts.forced_renderer = Some(r);
+                    } else {
+                        opts.parse_error = Some(format!(
+                            "Unknown renderer '{val}'. Valid options: dx12, vulkan, opengl, software."
+                        ));
+                    }
+                    i += 1;
+                } else {
+                    opts.parse_error = Some(
+                        "--renderer requires a value: dx12, vulkan, opengl, or software.".into(),
+                    );
+                }
+            }
+            other if other.starts_with("--renderer=") => {
+                let val = &other["--renderer=".len()..];
+                if let Some(r) = RendererBackend::parse(val) {
+                    opts.forced_renderer = Some(r);
+                } else {
+                    opts.parse_error = Some(format!(
+                        "Unknown renderer '{val}'. Valid options: dx12, vulkan, opengl, software."
+                    ));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    opts
 }
 
 fn build_viewport() -> egui::ViewportBuilder {
@@ -3009,39 +3151,204 @@ fn build_viewport() -> egui::ViewportBuilder {
     viewport
 }
 
-fn launch_with_renderer(renderer: eframe::Renderer) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: build_viewport(),
-        renderer,
+fn build_wgpu_options(
+    backends: eframe::egui_wgpu::wgpu::Backends,
+    require_software_cpu: bool,
+    backend_name: &'static str,
+) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
+    use std::sync::Arc;
+
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends;
+
+    // Conservative device limits so older GPUs and Microsoft WARP software renderer never fail
+    // device creation due to an oversized max_texture_dimension_2d requirement.
+    setup.device_descriptor = Arc::new(|adapter| {
+        let info = adapter.get_info();
+        let adapter_limits = adapter.limits();
+        let base_limits = if info.backend == wgpu::Backend::Gl
+            || info.device_type == wgpu::DeviceType::Cpu
+        {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone())
+        } else {
+            wgpu::Limits::downlevel_defaults().using_resolution(adapter_limits.clone())
+        };
+        wgpu::DeviceDescriptor {
+            label: Some("pulse-capture egui wgpu device"),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d.min(8192),
+                ..base_limits
+            },
+            ..Default::default()
+        }
+    });
+
+    setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        let mut compatible: Vec<&wgpu::Adapter> = adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .collect();
+
+        if require_software_cpu {
+            if let Some(cpu) = compatible
+                .iter()
+                .find(|a| a.get_info().device_type == wgpu::DeviceType::Cpu)
+            {
+                return Ok((*cpu).clone());
+            }
+            return Err(format!(
+                "No software/CPU {backend_name} adapter found among {} enumerated adapter(s)",
+                adapters.len()
+            ));
+        }
+
+        // Prefer Discrete > Integrated > Virtual > Other (never silently pick CPU WARP on
+        // the DX12/Vulkan hardware pass so Vulkan and OpenGL get tried before Software).
+        compatible.retain(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
+        compatible.sort_by_key(|a| match a.get_info().device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::Cpu => 4,
+        });
+
+        compatible
+            .first()
+            .map(|a| (*a).clone())
+            .ok_or_else(|| {
+                format!(
+                    "No compatible hardware {backend_name} adapter found ({} total enumerated)",
+                    adapters.len()
+                )
+            })
+    }));
+
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
         ..Default::default()
+    }
+}
+
+fn launch_with_backend(backend: RendererBackend) -> Result<(), String> {
+    use eframe::egui_wgpu::wgpu;
+
+    let label = backend.label();
+    let options = match backend {
+        RendererBackend::Dx12 => eframe::NativeOptions {
+            viewport: build_viewport(),
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: build_wgpu_options(wgpu::Backends::DX12, false, "DirectX 12"),
+            ..Default::default()
+        },
+        RendererBackend::Vulkan => eframe::NativeOptions {
+            viewport: build_viewport(),
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: build_wgpu_options(wgpu::Backends::VULKAN, false, "Vulkan"),
+            ..Default::default()
+        },
+        RendererBackend::OpenGl => eframe::NativeOptions {
+            viewport: build_viewport(),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        },
+        RendererBackend::Software => eframe::NativeOptions {
+            viewport: build_viewport(),
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: build_wgpu_options(
+                wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+                true,
+                "Software",
+            ),
+            ..Default::default()
+        },
     };
-    eframe::run_native(
-        "Pulse Capture",
-        options,
-        Box::new(|cc| Ok(Box::new(PulseNativeApp::new(cc)))),
-    )
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eframe::run_native(
+            "Pulse Capture",
+            options,
+            Box::new(move |cc| Ok(Box::new(PulseNativeApp::new(cc, label)))),
+        )
+    }));
+
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(payload) => {
+            if let Some(msg) = startup::take_last_probe_panic() {
+                Err(msg)
+            } else if let Some(s) = payload.downcast_ref::<&str>() {
+                Err(format!("Panic: {s}"))
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                Err(format!("Panic: {s}"))
+            } else {
+                Err("Unexpected panic during graphics initialization".into())
+            }
+        }
+    }
 }
 
 fn main() -> eframe::Result<()> {
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--version" | "-V" => {
-                println!("Pulse Capture {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            "--help" | "-h" => {
-                println!(
-                    "Pulse Capture {} — Pure Rust Cross-Platform Game & Screen Recorder",
-                    env!("CARGO_PKG_VERSION")
-                );
-                println!("Usage: PulseCapture [--help | --version]");
-                return Ok(());
-            }
-            _ => {}
-        }
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = parse_cli_args(&raw_args);
+
+    if cli.show_version {
+        println!("Pulse Capture {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if cli.show_help {
+        println!(
+            "Pulse Capture {} — Pure Rust Cross-Platform Game & Screen Recorder",
+            env!("CARGO_PKG_VERSION")
+        );
+        println!(
+            "Usage: PulseCapture [--renderer dx12|vulkan|opengl|software] [--dx12|--vulkan|--opengl|--software] [--no-hw-enc] [--allow-multiple] [--help] [--version]"
+        );
+        return Ok(());
     }
 
-    install_panic_hook();
+    startup::init_startup_logging(&raw_args);
+    startup::install_panic_hook();
+
+    if let Some(err) = cli.parse_error {
+        startup::log_step(&format!("CLI parse error: {err}"));
+        startup::show_fatal_error_dialog(
+            "Pulse Capture — Invalid Launch Option",
+            &format!(
+                "{err}\n\nSupported flags:\n  --renderer dx12|vulkan|opengl|software\n  --dx12 | --vulkan | --opengl | --software\n  --no-hw-enc\n  --allow-multiple\n\nLogs:\n{}",
+                startup::log_paths_summary()
+            ),
+        );
+        return Err(eframe::Error::AppCreation(Box::from(err)));
+    }
+
+    #[cfg(windows)]
+    if cli.disable_hw_encoders {
+        pulse_capture_core::encoder::set_disable_hw_encoders(true);
+        startup::log_step("Hardware video encoders disabled (--no-hw-enc); Software H.264 forced");
+    }
+
+    let _single_instance_guard = match startup::SingleInstanceGuard::acquire(cli.allow_multiple) {
+        startup::SingleInstanceOutcome::Acquired(guard) => guard,
+        startup::SingleInstanceOutcome::FocusedExisting => {
+            return Ok(());
+        }
+        startup::SingleInstanceOutcome::StuckLock(detail) => {
+            let msg = format!(
+                "Pulse Capture could not start because another instance appears to be holding the startup lock, but no window could be found.\n\n\
+                 Details: {detail}\n\n\
+                 To fix this:\n\
+                 1. Check Task Manager for a stuck 'pulse-capture-native.exe' process and end it, OR\n\
+                 2. Launch with --allow-multiple to bypass the single-instance lock.\n\n\
+                 Startup logs saved to:\n{}",
+                startup::log_paths_summary()
+            );
+            startup::show_warning_dialog("Pulse Capture — Instance Already Running", &msg);
+            return Ok(());
+        }
+    };
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -3050,42 +3357,109 @@ fn main() -> eframe::Result<()> {
         )
         .try_init();
 
-    // On Windows prefer native WGPU (DirectX 12 / Vulkan / WARP software fallback) so PCs
-    // without an OpenGL 3.2+ ICD still launch reliably; fall back to Glow if needed.
-    #[cfg(windows)]
-    let (primary, fallback) = (eframe::Renderer::Wgpu, eframe::Renderer::Glow);
-    #[cfg(not(windows))]
-    let (primary, fallback) = (eframe::Renderer::Glow, eframe::Renderer::Wgpu);
+    let candidates: Vec<RendererBackend> = if let Some(forced) = cli.forced_renderer {
+        startup::log_step(&format!("Renderer forced via CLI: {}", forced.label()));
+        vec![forced]
+    } else {
+        #[cfg(windows)]
+        {
+            vec![
+                RendererBackend::Dx12,
+                RendererBackend::Vulkan,
+                RendererBackend::OpenGl,
+                RendererBackend::Software,
+            ]
+        }
+        #[cfg(not(windows))]
+        {
+            vec![
+                RendererBackend::OpenGl,
+                RendererBackend::Vulkan,
+                RendererBackend::Software,
+            ]
+        }
+    };
 
-    match launch_with_renderer(primary) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            tracing::warn!(
-                ?primary,
-                ?fallback,
-                error = %first_err,
-                "Primary graphics renderer failed; retrying with fallback renderer"
-            );
-            match launch_with_renderer(fallback) {
-                Ok(()) => Ok(()),
-                Err(second_err) => {
-                    let details = format!(
-                        "Primary renderer ({primary:?}) failed:\n{first_err}\n\n\
-                         Fallback renderer ({fallback:?}) failed:\n{second_err}"
-                    );
-                    let log_path = write_crash_log("Graphics Initialization Failed", &details);
-                    let msg = format!(
-                        "Pulse Capture could not initialize a graphics window.\n\n\
-                         Primary ({primary:?}): {first_err}\n\
-                         Fallback ({fallback:?}): {second_err}\n\n\
-                         Please update your GPU driver (or install Windows Media Feature Pack on Windows N).\n\n\
-                         Details saved to:\n{}",
-                        log_path.display()
-                    );
-                    show_fatal_error_dialog("Pulse Capture — Startup Error", &msg);
-                    Err(second_err)
-                }
+    let mut failures: Vec<String> = Vec::new();
+    let total = candidates.len();
+
+    for (idx, backend) in candidates.iter().copied().enumerate() {
+        let has_more_fallbacks = idx + 1 < total;
+        startup::log_step(&format!(
+            "Attempting renderer {}/{}: {}",
+            idx + 1,
+            total,
+            backend.label()
+        ));
+        startup::set_renderer_probe_mode(has_more_fallbacks);
+
+        match launch_with_backend(backend) {
+            Ok(()) => {
+                startup::set_renderer_probe_mode(false);
+                startup::log_step(&format!(
+                    "Pulse Capture exited cleanly (renderer: {})",
+                    backend.label()
+                ));
+                return Ok(());
+            }
+            Err(err) => {
+                startup::set_renderer_probe_mode(false);
+                let line = format!("{}: {err}", backend.label());
+                startup::log_step(&format!("Renderer failed -> {line}"));
+                tracing::warn!(renderer = backend.label(), error = %err, "Renderer initialization failed");
+                failures.push(line);
             }
         }
+    }
+
+    let details = failures.join("\n");
+    startup::write_crash_record("Graphics Initialization Failed", &details);
+    let msg = format!(
+        "Pulse Capture could not open a graphics window with any available renderer.\n\n\
+         Attempts:\n{details}\n\n\
+         Troubleshooting:\n\
+         - Try launching with --renderer software\n\
+         - Update your GPU driver (or install Windows Media Feature Pack on Windows N)\n\n\
+         Startup logs saved to:\n{}",
+        startup::log_paths_summary()
+    );
+    startup::show_fatal_error_dialog("Pulse Capture — Startup Error", &msg);
+    Err(eframe::Error::AppCreation(Box::from(details)))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_all_renderer_flags_and_shorthands() {
+        let cases = [
+            (vec!["--renderer", "dx12"], Some(RendererBackend::Dx12)),
+            (vec!["--renderer=vulkan"], Some(RendererBackend::Vulkan)),
+            (vec!["--renderer", "opengl"], Some(RendererBackend::OpenGl)),
+            (vec!["--renderer=glow"], Some(RendererBackend::OpenGl)),
+            (vec!["--renderer", "software"], Some(RendererBackend::Software)),
+            (vec!["--dx12"], Some(RendererBackend::Dx12)),
+            (vec!["--vulkan"], Some(RendererBackend::Vulkan)),
+            (vec!["--opengl"], Some(RendererBackend::OpenGl)),
+            (vec!["--software"], Some(RendererBackend::Software)),
+        ];
+        for (raw, expected) in cases {
+            let args: Vec<String> = raw.into_iter().map(String::from).collect();
+            let parsed = parse_cli_args(&args);
+            assert!(parsed.parse_error.is_none());
+            assert_eq!(parsed.forced_renderer, expected);
+        }
+    }
+
+    #[test]
+    fn cli_rejects_invalid_renderer_and_parses_safety_flags() {
+        let bad = parse_cli_args(&["--renderer".into(), "bogus".into()]);
+        assert!(bad.parse_error.is_some());
+
+        let flags = parse_cli_args(&["--no-hw-enc".into(), "--allow-multiple".into()]);
+        assert!(flags.disable_hw_encoders);
+        assert!(flags.allow_multiple);
+        assert!(flags.parse_error.is_none());
     }
 }

@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.1-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.1-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.1-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.3.2-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.3.2-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20Installer%20(.deb)-v0.3.2-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -108,16 +108,39 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/SHA256SUMS.txt).
+All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.3.1-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-x64-Setup.exe) | NSIS installer. DirectX 12 (`wgpu`) with OpenGL fallback, static VC++ runtime, NVENC / AMF / QSV / software H.264 |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.1-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DirectX 12 UI, Media Foundation hardware/software H.264, WASAPI |
-| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.1-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.3.1-Linux-x86_64.deb`) |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.1-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/PulseCapture-0.3.1-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.3.2-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-x64-Setup.exe) | NSIS installer. Automatic DX12 / Vulkan / OpenGL / WARP software fallback, static VC++ runtime, NVENC / AMF / QSV / software H.264 |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.3.2-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, Media Foundation hardware/software H.264, WASAPI |
+| **Linux** | x86_64 (`amd64`) | [PulseCapture-0.3.2-Linux-x86_64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Linux-x86_64.deb) | Debian/Ubuntu package (`sudo apt install ./PulseCapture-0.3.2-Linux-x86_64.deb`) |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.3.2-Linux-aarch64.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/PulseCapture-0.3.2-Linux-aarch64.deb) | Native ARM64 `.deb` package with desktop launcher and icon |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.1/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.3.2/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+
+---
+
+## Troubleshooting and launch flags
+
+On Windows, Pulse Capture tries DirectX 12, then Vulkan, then OpenGL, and finally Microsoft WARP software rendering. GPU and encoder detection runs in the background so older drivers or missing hardware encoders never block the window from opening.
+
+If you need to force a backend or debug startup on another machine:
+
+```powershell
+# Force a specific renderer
+pulse-capture-native.exe --renderer dx12
+pulse-capture-native.exe --renderer vulkan
+pulse-capture-native.exe --renderer opengl
+pulse-capture-native.exe --renderer software
+
+# Disable hardware encoders (force software H.264) or bypass single-instance lock
+pulse-capture-native.exe --no-hw-enc
+pulse-capture-native.exe --allow-multiple
+```
+
+- **Startup logs**: written to `pulse-capture-startup.log` next to the `.exe` (when writable) and `%LOCALAPPDATA%\PulseCapture\startup.log`. Each log records the app version, Windows build, GPU/driver versions, chosen renderer, and every startup step.
+- **Windows 10/11 N / KN editions**: Pulse Capture uses Windows Media Foundation (`mfplat.dll`). On Windows N/KN, install the **Media Feature Pack** from *Settings -> System -> Optional features*.
 
 ---
 

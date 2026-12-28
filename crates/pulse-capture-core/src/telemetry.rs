@@ -56,6 +56,28 @@ impl TelemetryCollector {
         Self { sys, disks, gpu }
     }
 
+    /// Instant non-blocking constructor for UI startup: avoids synchronous GPU/NVENC probing so
+    /// the window always opens first while hardware detection runs in a background thread.
+    pub fn new_fast() -> Self {
+        let mut sys = System::new().ok();
+        if let Some(ref mut s) = sys {
+            s.refresh_cpu_usage();
+            s.refresh_memory();
+        }
+        let disks = Disks::new_with_refreshed_list().ok();
+        let gpu = GpuStatus {
+            name: "Detecting GPU (Software H.264 Ready)...".into(),
+            vram_mb: 0,
+            nvenc_available: false,
+            zero_copy_ready: false,
+        };
+        Self { sys, disks, gpu }
+    }
+
+    pub fn set_gpu_status(&mut self, gpu: GpuStatus) {
+        self.gpu = gpu;
+    }
+
     pub fn gpu_status(&self) -> GpuStatus {
         self.gpu.clone()
     }
@@ -119,28 +141,49 @@ impl Default for TelemetryCollector {
 
 #[cfg(windows)]
 pub fn detect_gpu() -> GpuStatus {
-    match D3d11Context::create_best() {
-        Ok(ctx) => {
-            #[cfg(target_arch = "x86_64")]
-            let nvenc_ok =
-                ctx.adapter_info.vendor == GpuVendor::Nvidia && ctx.to_nvenc_device().is_ok();
-            #[cfg(not(target_arch = "x86_64"))]
-            let nvenc_ok = false;
-
-            GpuStatus {
-                name: ctx.adapter_info.name,
-                vram_mb: ctx.adapter_info.dedicated_vram_mb,
-                nvenc_available: nvenc_ok,
-                zero_copy_ready: nvenc_ok,
-            }
+    let hw_disabled = crate::encoder::hw_encoders_disabled();
+    let probed = std::panic::catch_unwind(|| {
+        if hw_disabled {
+            return GpuStatus {
+                name: "Software H.264 Mode (Hardware Encoders Disabled)".into(),
+                vram_mb: 0,
+                nvenc_available: false,
+                zero_copy_ready: false,
+            };
         }
-        Err(_) => GpuStatus {
-            name: "Standard Windows Graphics (Software H.264)".into(),
-            vram_mb: 0,
-            nvenc_available: false,
-            zero_copy_ready: false,
-        },
-    }
+        match D3d11Context::create_best() {
+            Ok(ctx) => {
+                #[cfg(target_arch = "x86_64")]
+                let nvenc_ok = ctx.adapter_info.vendor == GpuVendor::Nvidia
+                    && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        ctx.to_nvenc_device().is_ok()
+                    }))
+                    .unwrap_or(false);
+                #[cfg(not(target_arch = "x86_64"))]
+                let nvenc_ok = false;
+
+                GpuStatus {
+                    name: ctx.adapter_info.name,
+                    vram_mb: ctx.adapter_info.dedicated_vram_mb,
+                    nvenc_available: nvenc_ok,
+                    zero_copy_ready: nvenc_ok,
+                }
+            }
+            Err(_) => GpuStatus {
+                name: "Standard Windows Graphics (Software H.264)".into(),
+                vram_mb: 0,
+                nvenc_available: false,
+                zero_copy_ready: false,
+            },
+        }
+    });
+
+    probed.unwrap_or_else(|_| GpuStatus {
+        name: "Standard Windows Graphics (Software H.264 Fallback)".into(),
+        vram_mb: 0,
+        nvenc_available: false,
+        zero_copy_ready: false,
+    })
 }
 
 #[cfg(target_os = "macos")]

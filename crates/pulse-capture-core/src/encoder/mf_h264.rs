@@ -50,6 +50,16 @@ pub struct MfH264Encoder {
 impl MfH264Encoder {
     /// Opens the best available Media Foundation H.264 encoder (Hardware AMF/QSV first, then SW).
     pub fn new(d3d: &D3d11Context, cfg: &VideoEncoderConfig) -> Result<Self> {
+        Self::new_with_mode(d3d, cfg, true)
+    }
+
+    /// Opens Media Foundation H.264; when `try_hardware` is true, tries AMD AMF / Intel QSV first
+    /// and falls back cleanly to Microsoft Software H.264 if activation OR configuration fails.
+    pub fn new_with_mode(
+        d3d: &D3d11Context,
+        cfg: &VideoEncoderConfig,
+        try_hardware: bool,
+    ) -> Result<Self> {
         let width = (cfg.width & !1).max(64);
         let height = (cfg.height & !1).max(64);
         let fps = cfg.fps.max(15);
@@ -58,58 +68,23 @@ impl MfH264Encoder {
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
 
         let init = (|| -> Result<Self> {
-            // Try hardware MFT (AMD AMF / Intel Quick Sync) first, then software H.264 MFT.
-            let (mft, is_hardware) = match create_h264_mft(true) {
-                Ok(mft) => (mft, true),
-                Err(_) => (create_h264_mft(false)?, false),
-            };
-
-            let out_type = unsafe { MFCreateMediaType()? };
-            unsafe {
-                out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
-                out_type.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_bps.max(2_000_000))?;
-                out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32(width, height))?;
-                out_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32(fps, 1))?;
-                out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32(1, 1))?;
-                let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
-                mft.SetOutputType(0, &out_type, 0)?;
-            }
-
-            let in_type = unsafe { MFCreateMediaType()? };
-            unsafe {
-                in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
-                in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-                in_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32(width, height))?;
-                in_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32(fps, 1))?;
-                in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32(1, 1))?;
-                mft.SetInputType(0, &in_type, 0)?;
-            }
-
-            // Read SPS/PPS sequence header if MFT provides it up-front.
-            let mut sps_pps_cache = Vec::new();
-            if let Ok(cur_out) = unsafe { mft.GetOutputCurrentType(0) }
-                && let Ok(blob_len) = unsafe { cur_out.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) }
-                && blob_len > 0
-            {
-                let mut blob = vec![0u8; blob_len as usize];
-                if unsafe { cur_out.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None) }.is_ok()
-                {
-                    sps_pps_cache = blob;
-                }
-            }
-
-            let out_info = unsafe { mft.GetOutputStreamInfo(0)? };
-            let provides_samples =
-                (out_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)) != 0;
-            let out_buffer_size = out_info.cbSize.max(width * height);
-
-            unsafe {
-                mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-                mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            }
+            // Try full hardware MFT setup (activate + SetOutputType + SetInputType + start streaming);
+            // if ANY step fails on an older AMD/Intel driver, fall back to Software H.264 MFT.
+            let (mft, is_hardware, sps_pps_cache, out_buffer_size, provides_samples) =
+                if try_hardware {
+                    match configure_h264_mft(true, width, height, fps, cfg.bitrate_bps) {
+                        Ok(ok) => ok,
+                        Err(hw_err) => {
+                            tracing::warn!(
+                                error = %hw_err,
+                                "Hardware Media Foundation H.264 MFT (AMF/QSV) failed; falling back to Software H.264"
+                            );
+                            configure_h264_mft(false, width, height, fps, cfg.bitrate_bps)?
+                        }
+                    }
+                } else {
+                    configure_h264_mft(false, width, height, fps, cfg.bitrate_bps)?
+                };
 
             let staging_desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
@@ -385,6 +360,64 @@ fn create_h264_mft(hardware: bool) -> Result<IMFTransform> {
     chosen.ok_or_else(|| {
         CaptureError::Pipeline("Failed to activate Media Foundation H.264 encoder".into())
     })
+}
+
+fn configure_h264_mft(
+    hardware: bool,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_bps: u32,
+) -> Result<(IMFTransform, bool, Vec<u8>, u32, bool)> {
+    let mft = create_h264_mft(hardware)?;
+
+    let out_type = unsafe { MFCreateMediaType()? };
+    unsafe {
+        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+        out_type.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_bps.max(2_000_000))?;
+        out_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32(width, height))?;
+        out_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32(fps, 1))?;
+        out_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32(1, 1))?;
+        let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
+        mft.SetOutputType(0, &out_type, 0)?;
+    }
+
+    let in_type = unsafe { MFCreateMediaType()? };
+    unsafe {
+        in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        in_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+        in_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        in_type.SetUINT64(&MF_MT_FRAME_SIZE, pack_u32(width, height))?;
+        in_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32(fps, 1))?;
+        in_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u32(1, 1))?;
+        mft.SetInputType(0, &in_type, 0)?;
+    }
+
+    // Read SPS/PPS sequence header if MFT provides it up-front.
+    let mut sps_pps_cache = Vec::new();
+    if let Ok(cur_out) = unsafe { mft.GetOutputCurrentType(0) }
+        && let Ok(blob_len) = unsafe { cur_out.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) }
+        && blob_len > 0
+    {
+        let mut blob = vec![0u8; blob_len as usize];
+        if unsafe { cur_out.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None) }.is_ok() {
+            sps_pps_cache = blob;
+        }
+    }
+
+    let out_info = unsafe { mft.GetOutputStreamInfo(0)? };
+    let provides_samples =
+        (out_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)) != 0;
+    let out_buffer_size = out_info.cbSize.max(width * height);
+
+    unsafe {
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+    }
+
+    Ok((mft, hardware, sps_pps_cache, out_buffer_size, provides_samples))
 }
 
 #[inline]

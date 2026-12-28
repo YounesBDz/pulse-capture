@@ -2,7 +2,8 @@
 
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
+    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
     D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
@@ -116,7 +117,7 @@ impl D3d11Context {
             }
         }
 
-        // Ultimate fallback: default D3D11 hardware device.
+        // Fallback 1: default D3D11 hardware device.
         let fallback_info = AdapterInfo {
             name: "Default Windows GPU".into(),
             vendor_id: 0,
@@ -124,7 +125,19 @@ impl D3d11Context {
             device_id: 0,
             dedicated_vram_mb: 0,
         };
-        Self::from_adapter(None, fallback_info)
+        if let Ok(ctx) = Self::from_adapter(None, fallback_info) {
+            return Ok(ctx);
+        }
+
+        // Ultimate fallback: Microsoft WARP software rasterizer so VMs / broken drivers never block.
+        let warp_info = AdapterInfo {
+            name: "Microsoft Basic Render Driver (WARP)".into(),
+            vendor_id: 0x1414,
+            vendor: GpuVendor::Other,
+            device_id: 0x008C,
+            dedicated_vram_mb: 0,
+        };
+        Self::from_adapter_with_driver_type(None, D3D_DRIVER_TYPE_WARP, warp_info)
     }
 
     /// Creates a multithread-protected D3D11 device specifically on an NVIDIA GPU adapter.
@@ -138,16 +151,28 @@ impl D3d11Context {
     }
 
     fn from_adapter(adapter: Option<&IDXGIAdapter1>, adapter_info: AdapterInfo) -> Result<Self> {
-        let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-        let mut device: Option<ID3D11Device> = None;
-        let mut context: Option<ID3D11DeviceContext> = None;
-        let mut actual_level = D3D_FEATURE_LEVEL::default();
-
         let driver_type = if adapter.is_some() {
             D3D_DRIVER_TYPE_UNKNOWN
         } else {
             D3D_DRIVER_TYPE_HARDWARE
         };
+        Self::from_adapter_with_driver_type(adapter, driver_type, adapter_info)
+    }
+
+    fn from_adapter_with_driver_type(
+        adapter: Option<&IDXGIAdapter1>,
+        driver_type: windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE,
+        adapter_info: AdapterInfo,
+    ) -> Result<Self> {
+        let feature_levels = [
+            D3D_FEATURE_LEVEL_11_1,
+            D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
+            D3D_FEATURE_LEVEL_10_0,
+        ];
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+        let mut actual_level = D3D_FEATURE_LEVEL::default();
 
         // SAFETY: Valid DXGI adapter (or default hardware), BGRA support enabled for WGC.
         unsafe {
