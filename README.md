@@ -39,7 +39,7 @@
 
 <br /><br />
 
-<img src="assets/readme/ui-real-home.png" alt="Pulse Capture main window" width="100%" />
+<img src="assets/readme/ui-real-home.png?v=0.8.0-blur" alt="Pulse Capture main window" width="100%" />
 
 <br /><br />
 
@@ -94,7 +94,7 @@
 ## Design system
 
 <p align="center">
-  <img src="assets/readme/design-system.png" alt="Pulse Capture Design System" width="100%" />
+  <img src="assets/readme/design-system.png?v=0.8.0" alt="Pulse Capture Design System" width="100%" />
 </p>
 
 ---
