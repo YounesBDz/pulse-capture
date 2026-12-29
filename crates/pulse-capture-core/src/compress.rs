@@ -35,8 +35,8 @@ pub fn compute_discord_encoding_plan(
     } else {
         128_000
     };
-    let video_bitrate_bps = (total_bps - audio_bitrate_bps as f64)
-        .clamp(250_000.0, 12_000_000.0) as u32;
+    let video_bitrate_bps =
+        (total_bps - audio_bitrate_bps as f64).clamp(250_000.0, 12_000_000.0) as u32;
 
     let max_h = if video_bitrate_bps >= 3_500_000 {
         1080u32
@@ -68,23 +68,26 @@ pub fn compute_discord_encoding_plan(
 #[cfg(windows)]
 pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<PathBuf> {
     use windows::Win32::Media::MediaFoundation::{
-        IMFAttributes, IMFMediaType, IMFSinkWriter, IMFSourceReader, MFAudioFormat_AAC,
-        MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateSinkWriterFromURL,
-        MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
-        MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-        MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-        MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-        MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-        MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-        MF_PD_DURATION, MF_SINK_WRITER_DISABLE_THROTTLING, MF_SOURCE_READER_ALL_STREAMS,
+        IMFAttributes, IMFMediaType, IMFSinkWriter, IMFSourceReader,
+        MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
+        MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
+        MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+        MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_PD_DURATION,
+        MF_SINK_WRITER_DISABLE_THROTTLING, MF_SOURCE_READER_ALL_STREAMS,
         MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READERF_ENDOFSTREAM,
-        MF_SOURCE_READERF_ERROR, MF_VERSION, MFSTARTUP_NOSOCKET,
+        MF_SOURCE_READERF_ERROR, MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_PCM,
+        MFCreateAttributes, MFCreateMediaType, MFCreateSinkWriterFromURL,
+        MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+        MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_NV12,
+        MFVideoInterlace_Progressive,
     };
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     use windows_core::PCWSTR;
 
     if !input_path.exists() {
-        return Err(CaptureError::InvalidConfig("Input video file does not exist".into()));
+        return Err(CaptureError::InvalidConfig(
+            "Input video file does not exist".into(),
+        ));
     }
 
     let parent = input_path
@@ -118,9 +121,8 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
                 let _ = a.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
             }
         }
-        let reader: IMFSourceReader = unsafe {
-            MFCreateSourceReaderFromURL(PCWSTR(in_w.as_ptr()), reader_attrs.as_ref())?
-        };
+        let reader: IMFSourceReader =
+            unsafe { MFCreateSourceReaderFromURL(PCWSTR(in_w.as_ptr()), reader_attrs.as_ref())? };
 
         // Discover the exact stream indices for the first Video and first Audio streams
         // (supports arbitrary track ordering and 2/3-track multi-audio recordings).
@@ -156,8 +158,8 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
         let frame_size = unsafe { native_v.GetUINT64(&MF_MT_FRAME_SIZE)? };
         let src_w = (frame_size >> 32) as u32;
         let src_h = (frame_size & 0xFFFF_FFFF) as u32;
-        let fps_packed = unsafe { native_v.GetUINT64(&MF_MT_FRAME_RATE) }
-            .unwrap_or(((30u64) << 32) | 1);
+        let fps_packed =
+            unsafe { native_v.GetUINT64(&MF_MT_FRAME_RATE) }.unwrap_or(((30u64) << 32) | 1);
         let raw_fps_num = (fps_packed >> 32) as u32;
         let raw_fps_den = ((fps_packed & 0xFFFF_FFFF) as u32).max(1);
         let fps_num = if raw_fps_num > 0 {
@@ -207,7 +209,9 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
             };
             let ok = dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).is_ok()
                 && dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).is_ok()
-                && dec_a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000).is_ok()
+                && dec_a
+                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)
+                    .is_ok()
                 && dec_a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).is_ok()
                 && dec_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).is_ok()
                 && reader.SetCurrentMediaType(a_idx, None, &dec_a).is_ok();
@@ -261,7 +265,9 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
             in_v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
             writer
                 .SetInputMediaType(out_v_idx, &in_v, None)
-                .map_err(|e| CaptureError::Pipeline(format!("SetInputMediaType(NV12) failed: {e}")))?;
+                .map_err(|e| {
+                    CaptureError::Pipeline(format!("SetInputMediaType(NV12) failed: {e}"))
+                })?;
         }
 
         // Output AAC audio stream (if source has audio)
@@ -273,7 +279,10 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
                 out_a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000)?;
                 out_a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
                 out_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                out_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, plan.audio_bitrate_bps / 8)?;
+                out_a.SetUINT32(
+                    &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                    plan.audio_bitrate_bps / 8,
+                )?;
             }
             let idx = unsafe {
                 writer
@@ -289,9 +298,9 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
                 in_a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
                 in_a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
                 in_a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 192_000)?;
-                writer
-                    .SetInputMediaType(idx, &in_a, None)
-                    .map_err(|e| CaptureError::Pipeline(format!("SetInputMediaType(PCM) failed: {e}")))?;
+                writer.SetInputMediaType(idx, &in_a, None).map_err(|e| {
+                    CaptureError::Pipeline(format!("SetInputMediaType(PCM) failed: {e}"))
+                })?;
             }
             Some(idx)
         } else {
@@ -342,7 +351,9 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
                         Some(&mut ts),
                         Some(&mut sample),
                     )
-                    .map_err(|e| CaptureError::Pipeline(format!("ReadSample({target_stream}) failed: {e}")))?;
+                    .map_err(|e| {
+                        CaptureError::Pipeline(format!("ReadSample({target_stream}) failed: {e}"))
+                    })?;
             }
 
             let eof = (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0;
@@ -361,17 +372,21 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
                     v_ts = ts;
                     v_written += 1;
                     unsafe {
-                        writer
-                            .WriteSample(out_v_idx, &s)
-                            .map_err(|e| CaptureError::Pipeline(format!("WriteSample(video #{v_written}) failed: {e}")))?;
+                        writer.WriteSample(out_v_idx, &s).map_err(|e| {
+                            CaptureError::Pipeline(format!(
+                                "WriteSample(video #{v_written}) failed: {e}"
+                            ))
+                        })?;
                     }
                 } else if let Some(a_idx) = out_a_idx {
                     a_ts = ts;
                     a_written += 1;
                     unsafe {
-                        writer
-                            .WriteSample(a_idx, &s)
-                            .map_err(|e| CaptureError::Pipeline(format!("WriteSample(audio #{a_written}) failed: {e}")))?;
+                        writer.WriteSample(a_idx, &s).map_err(|e| {
+                            CaptureError::Pipeline(format!(
+                                "WriteSample(audio #{a_written}) failed: {e}"
+                            ))
+                        })?;
                     }
                 }
             } else if !eof && !err {
@@ -389,13 +404,11 @@ pub fn compress_mp4_for_discord(input_path: &Path, target_mb: f64) -> Result<Pat
         }
 
         unsafe {
-            writer
-                .Finalize()
-                .map_err(|e| {
-                    CaptureError::Pipeline(format!(
-                        "Finalize failed (v={v_written}, a={a_written}): {e}"
-                    ))
-                })?;
+            writer.Finalize().map_err(|e| {
+                CaptureError::Pipeline(format!(
+                    "Finalize failed (v={v_written}, a={a_written}): {e}"
+                ))
+            })?;
         }
         Ok(out_path)
     })();
@@ -460,13 +473,19 @@ mod tests {
         };
 
         let engine = crate::engine::RecordingEngine::new();
-        let rec_path = engine.start_recording(&cfg).expect("start v0.7.0 recording");
+        let rec_path = engine
+            .start_recording(&cfg)
+            .expect("start v0.7.0 recording");
         std::thread::sleep(std::time::Duration::from_millis(800));
         let bm = engine.add_bookmark().expect("drop live highlight bookmark");
         assert!(bm >= 0.05, "bookmark timestamp expected >= 0.05s, got {bm}");
         std::thread::sleep(std::time::Duration::from_millis(900));
         let info = engine.stop_recording().expect("stop v0.7.0 recording");
-        assert!(info.video_frames >= 10, "expected >=10 frames, got {}", info.video_frames);
+        assert!(
+            info.video_frames >= 10,
+            "expected >=10 frames, got {}",
+            info.video_frames
+        );
 
         // Verify per-game subfolder & bookmark sidecar
         let rec_pb = PathBuf::from(&rec_path);
@@ -503,7 +522,10 @@ mod tests {
         {
             let probe = String::from_utf8_lossy(&out.stdout);
             println!("ffprobe compressed output:\n{probe}");
-            assert!(probe.contains("h264"), "compressed MP4 must contain valid h264 stream");
+            assert!(
+                probe.contains("h264"),
+                "compressed MP4 must contain valid h264 stream"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

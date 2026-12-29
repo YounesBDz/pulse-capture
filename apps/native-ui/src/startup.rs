@@ -38,9 +38,10 @@ fn appdata_dir() -> PathBuf {
 
 /// Startup log next to the executable (`<exe_dir>\pulse-capture-startup.log`).
 pub fn exe_log_path() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("pulse-capture-startup.log")))
+    std::env::current_exe().ok().and_then(|exe| {
+        exe.parent()
+            .map(|dir| dir.join("pulse-capture-startup.log"))
+    })
 }
 
 /// Startup log in AppData (`%LOCALAPPDATA%\PulseCapture\startup.log`).
@@ -328,9 +329,7 @@ impl SingleInstanceGuard {
 
         #[cfg(windows)]
         {
-            use windows::Win32::Foundation::{
-                CloseHandle, ERROR_ALREADY_EXISTS, GetLastError,
-            };
+            use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
             use windows::Win32::System::Threading::CreateMutexW;
             use windows::Win32::UI::WindowsAndMessaging::{
                 FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -342,8 +341,9 @@ impl SingleInstanceGuard {
                 .chain(std::iter::once(0))
                 .collect();
 
-            let handle = match unsafe { CreateMutexW(None, false, PCWSTR::from_raw(name_w.as_ptr())) }
-            {
+            let handle = match unsafe {
+                CreateMutexW(None, false, PCWSTR::from_raw(name_w.as_ptr()))
+            } {
                 Ok(h) => h,
                 Err(e) => {
                     log_step(&format!(

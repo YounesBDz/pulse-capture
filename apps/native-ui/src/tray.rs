@@ -3,11 +3,11 @@
 use crossbeam_channel::Sender;
 
 #[cfg(windows)]
+use egui::{ViewportCommand, ViewportId};
+#[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
 use std::time::Duration;
-#[cfg(windows)]
-use egui::{ViewportCommand, ViewportId};
 #[cfg(windows)]
 use tracing::warn;
 #[cfg(windows)]
@@ -105,10 +105,7 @@ impl SystemTrayHandle {
                                     ViewportId::ROOT,
                                     ViewportCommand::Minimized(false),
                                 );
-                                ctx.send_viewport_cmd_to(
-                                    ViewportId::ROOT,
-                                    ViewportCommand::Focus,
-                                );
+                                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
                             }
                             let _ = tx.send(act);
                             ctx.request_repaint();
@@ -136,10 +133,7 @@ impl SystemTrayHandle {
                                 ViewportId::ROOT,
                                 ViewportCommand::Minimized(false),
                             );
-                            ctx.send_viewport_cmd_to(
-                                ViewportId::ROOT,
-                                ViewportCommand::Focus,
-                            );
+                            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
                             let _ = tx.send(TrayAction::Open);
                             ctx.request_repaint();
                         }

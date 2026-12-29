@@ -40,10 +40,7 @@ pub fn sanitize_filename_segment(raw: &str) -> String {
             }
         })
         .collect();
-    let collapsed = cleaned
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim_matches(|c| c == '.' || c == ' ' || c == '_');
     let capped: String = trimmed.chars().take(42).collect();
     capped.trim().to_string()
@@ -118,8 +115,8 @@ pub fn save_markers(clip_path: &Path, markers: &[f64]) -> Result<()> {
     if sorted.is_empty() {
         return Ok(());
     }
-    let json = serde_json::to_string(&sorted)
-        .map_err(|e| CaptureError::InvalidConfig(e.to_string()))?;
+    let json =
+        serde_json::to_string(&sorted).map_err(|e| CaptureError::InvalidConfig(e.to_string()))?;
     fs::write(markers_path_for(clip_path), json)?;
     Ok(())
 }
@@ -262,10 +259,7 @@ pub fn enforce_storage_cap_bytes(dirs: &[&Path], max_bytes: u64, favorites: &[St
     if total <= max_bytes {
         return 0;
     }
-    let fav_set: HashSet<String> = favorites
-        .iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let fav_set: HashSet<String> = favorites.iter().map(|s| s.to_ascii_lowercase()).collect();
     // Oldest first so newest clips are always kept.
     clips.sort_by_key(|c| c.created_ms);
     let mut deleted = 0usize;
@@ -363,7 +357,10 @@ mod tests {
 
     #[test]
     fn sanitizes_game_names_and_enforces_storage_cap_preserving_favorites() {
-        assert_eq!(sanitize_filename_segment("Counter-Strike 2: Live!"), "Counter-Strike 2_ Live!");
+        assert_eq!(
+            sanitize_filename_segment("Counter-Strike 2: Live!"),
+            "Counter-Strike 2_ Live!"
+        );
         assert_eq!(sanitize_filename_segment("  <>:  "), "");
 
         let dir = std::env::temp_dir().join("pulse_storage_cap_test");
@@ -388,7 +385,10 @@ mod tests {
         let removed = enforce_storage_cap_bytes(&[dir.as_path()], 1300, &favs);
         assert_eq!(removed, 1);
         assert!(fav_clip.exists(), "favorite clip must never be deleted");
-        assert!(!old_clip.exists(), "oldest non-favorite clip must be deleted");
+        assert!(
+            !old_clip.exists(),
+            "oldest non-favorite clip must be deleted"
+        );
         assert!(new_clip.exists(), "newest clip must remain");
 
         let _ = fs::remove_dir_all(&dir);

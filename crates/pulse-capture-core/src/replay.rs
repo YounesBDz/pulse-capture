@@ -217,7 +217,9 @@ impl ReplayRingBuffer {
             .iter()
             .position(|p| p.is_keyframe)
             .ok_or_else(|| {
-                CaptureError::Pipeline("Instant Replay buffer has no keyframe yet (wait 1–2s)".into())
+                CaptureError::Pipeline(
+                    "Instant Replay buffer has no keyframe yet (wait 1–2s)".into(),
+                )
             })?;
 
         let base_v_90k = self.video[start_idx].pts_90k;

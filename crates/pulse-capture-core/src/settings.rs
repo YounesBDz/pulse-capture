@@ -139,7 +139,10 @@ fn default_capture_mode() -> String {
 
 fn default_replay_dir() -> String {
     UserDirs::new()
-        .and_then(|u| u.video_dir().map(|p| p.join("Pulse Capture").join("Replays")))
+        .and_then(|u| {
+            u.video_dir()
+                .map(|p| p.join("Pulse Capture").join("Replays"))
+        })
         .unwrap_or_else(|| PathBuf::from("PulseCapture/Replays"))
         .to_string_lossy()
         .into_owned()
@@ -217,7 +220,10 @@ impl AppSettings {
         if !matches!(self.resolution.as_str(), "Native" | "1080p" | "720p") {
             self.resolution = def.resolution;
         }
-        if !matches!(self.capture_mode.as_str(), "fullscreen" | "display" | "window") {
+        if !matches!(
+            self.capture_mode.as_str(),
+            "fullscreen" | "display" | "window"
+        ) {
             self.capture_mode = def.capture_mode;
         }
         if !matches!(

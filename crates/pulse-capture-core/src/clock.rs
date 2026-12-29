@@ -151,6 +151,9 @@ mod tests {
     fn conversions_preserve_accuracy_over_10_minutes() {
         let ten_min_hns = 600 * HNS_PER_SEC;
         assert_eq!(MasterClock::hns_to_90k(ten_min_hns), 600 * 90_000);
-        assert_eq!(MasterClock::hns_to_samples(ten_min_hns, 48_000), 600 * 48_000);
+        assert_eq!(
+            MasterClock::hns_to_samples(ten_min_hns, 48_000),
+            600 * 48_000
+        );
     }
 }

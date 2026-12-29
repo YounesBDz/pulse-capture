@@ -79,10 +79,8 @@ pub fn paint_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
             p.rect_stroke(front, CornerRadius::same(2), s, StrokeKind::Middle);
         }
         Icon::Camera => {
-            let body = Rect::from_center_size(
-                Pos2::new(c.x, c.y + r * 0.1),
-                Vec2::new(r * 2.0, r * 1.35),
-            );
+            let body =
+                Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.1), Vec2::new(r * 2.0, r * 1.35));
             p.rect_stroke(body, CornerRadius::same(3), s, StrokeKind::Middle);
             p.circle_stroke(Pos2::new(c.x, c.y + r * 0.1), r * 0.36, s);
             p.line_segment(
@@ -103,7 +101,11 @@ pub fn paint_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
         }
         Icon::Moon => {
             p.circle_stroke(c, r * 0.72, s);
-            p.circle_filled(Pos2::new(c.x + r * 0.35, c.y - r * 0.25), r * 0.48, Color32::from_rgb(0x14, 0x18, 0x26));
+            p.circle_filled(
+                Pos2::new(c.x + r * 0.35, c.y - r * 0.25),
+                r * 0.48,
+                Color32::from_rgb(0x14, 0x18, 0x26),
+            );
         }
         Icon::Folder => {
             let body = Rect::from_min_max(
@@ -175,7 +177,13 @@ pub fn paint_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
                 Pos2::new(c.x + r, c.y + r * 0.45),
             );
             p.rect_stroke(scr, CornerRadius::same(2), s, StrokeKind::Middle);
-            p.line_segment([Pos2::new(c.x, c.y + r * 0.45), Pos2::new(c.x, c.y + r * 0.88)], s);
+            p.line_segment(
+                [
+                    Pos2::new(c.x, c.y + r * 0.45),
+                    Pos2::new(c.x, c.y + r * 0.88),
+                ],
+                s,
+            );
             p.line_segment(
                 [
                     Pos2::new(c.x - r * 0.45, c.y + r * 0.88),
@@ -197,17 +205,71 @@ pub fn paint_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
         }
         Icon::Fullscreen => {
             let arm = r * 0.55;
-            p.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r + arm, c.y - r)], s);
-            p.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r, c.y - r + arm)], s);
-            p.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r - arm, c.y - r)], s);
-            p.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r, c.y - r + arm)], s);
-            p.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r + arm, c.y + r)], s);
-            p.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r, c.y + r - arm)], s);
-            p.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r - arm, c.y + r)], s);
-            p.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r, c.y + r - arm)], s);
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r, c.y - r),
+                    Pos2::new(c.x - r + arm, c.y - r),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r, c.y - r),
+                    Pos2::new(c.x - r, c.y - r + arm),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x + r, c.y - r),
+                    Pos2::new(c.x + r - arm, c.y - r),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x + r, c.y - r),
+                    Pos2::new(c.x + r, c.y - r + arm),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r, c.y + r),
+                    Pos2::new(c.x - r + arm, c.y + r),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r, c.y + r),
+                    Pos2::new(c.x - r, c.y + r - arm),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x + r, c.y + r),
+                    Pos2::new(c.x + r - arm, c.y + r),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(c.x + r, c.y + r),
+                    Pos2::new(c.x + r, c.y + r - arm),
+                ],
+                s,
+            );
         }
         Icon::Trash => {
-            p.line_segment([Pos2::new(c.x - r * 0.85, c.y - r * 0.55), Pos2::new(c.x + r * 0.85, c.y - r * 0.55)], s);
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.85, c.y - r * 0.55),
+                    Pos2::new(c.x + r * 0.85, c.y - r * 0.55),
+                ],
+                s,
+            );
             let bin = Rect::from_min_max(
                 Pos2::new(c.x - r * 0.62, c.y - r * 0.55),
                 Pos2::new(c.x + r * 0.62, c.y + r * 0.85),
@@ -215,12 +277,24 @@ pub fn paint_icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) {
             p.rect_stroke(bin, CornerRadius::same(2), s, StrokeKind::Middle);
         }
         Icon::Edit => {
-            p.line_segment([Pos2::new(c.x - r * 0.7, c.y + r * 0.7), Pos2::new(c.x + r * 0.7, c.y - r * 0.7)], s);
+            p.line_segment(
+                [
+                    Pos2::new(c.x - r * 0.7, c.y + r * 0.7),
+                    Pos2::new(c.x + r * 0.7, c.y - r * 0.7),
+                ],
+                s,
+            );
         }
         Icon::Close => {
             let d = r * 0.65;
-            p.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], s);
-            p.line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)], s);
+            p.line_segment(
+                [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+                s,
+            );
+            p.line_segment(
+                [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
+                s,
+            );
         }
     }
 }

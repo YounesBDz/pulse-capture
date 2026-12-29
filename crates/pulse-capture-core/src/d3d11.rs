@@ -3,8 +3,7 @@
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
-    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
-    D3D_FEATURE_LEVEL_11_1,
+    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
@@ -177,7 +176,10 @@ impl D3d11Context {
         // SAFETY: Valid DXGI adapter (or default hardware), BGRA support enabled for WGC.
         unsafe {
             D3D11CreateDevice(
-                adapter.map(|a| a.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>()).transpose()?.as_ref(),
+                adapter
+                    .map(|a| a.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>())
+                    .transpose()?
+                    .as_ref(),
                 driver_type,
                 windows::Win32::Foundation::HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,

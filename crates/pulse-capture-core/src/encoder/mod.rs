@@ -32,9 +32,9 @@ pub fn hw_encoders_disabled() -> bool {
     )
 }
 
+use crate::d3d11::D3d11Context;
 #[cfg(target_arch = "x86_64")]
 use crate::d3d11::GpuVendor;
-use crate::d3d11::D3d11Context;
 use crate::encoder::mf_h264::MfH264Encoder;
 #[cfg(target_arch = "x86_64")]
 use crate::encoder::nvenc::NvencD3d11Encoder;
@@ -150,7 +150,9 @@ impl UniversalVideoEncoder {
             Self::Nvenc(e) if e.codec() == VideoCodec::Hevc => "NVENC Zero-Copy (HEVC / H.265)",
             #[cfg(target_arch = "x86_64")]
             Self::Nvenc(_) => "NVENC Zero-Copy (H.264)",
-            Self::MediaFoundation(mf) if mf.is_hardware() && mf.actual_codec() == VideoCodec::Hevc => {
+            Self::MediaFoundation(mf)
+                if mf.is_hardware() && mf.actual_codec() == VideoCodec::Hevc =>
+            {
                 "Hardware HEVC (AMF/QSV/ARM)"
             }
             Self::MediaFoundation(mf) if mf.is_hardware() => "Hardware H.264 (AMF/QSV/ARM)",

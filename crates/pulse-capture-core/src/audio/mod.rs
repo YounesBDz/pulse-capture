@@ -329,7 +329,11 @@ mod tests {
         // System audio scaled by 0.5 -> ~0.2
         assert!((sys_last[0] - 0.2).abs() < 0.01);
         // Mic noise gate suppressed low-level hum to near-zero
-        assert!(mic_last[0].abs() < 0.0005, "mic hum was not gated: {}", mic_last[0]);
+        assert!(
+            mic_last[0].abs() < 0.0005,
+            "mic hum was not gated: {}",
+            mic_last[0]
+        );
 
         // Now push clear voice (0.2 RMS) — gate must reopen!
         for _ in 0..8 {
@@ -341,6 +345,10 @@ mod tests {
         }
         let split2 = mixer.drain_due_split_frames(320 * 10_000);
         let (_, _, mic_voice) = split2.last().unwrap();
-        assert!(mic_voice[0] > 0.15, "mic gate failed to reopen for voice: {}", mic_voice[0]);
+        assert!(
+            mic_voice[0] > 0.15,
+            "mic gate failed to reopen for voice: {}",
+            mic_voice[0]
+        );
     }
 }

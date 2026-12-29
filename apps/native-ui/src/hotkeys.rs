@@ -55,11 +55,7 @@ pub struct GlobalHotkeyManager {
 
 #[cfg(windows)]
 impl GlobalHotkeyManager {
-    pub fn start(
-        hotkeys: HotkeySettings,
-        tx: Sender<HotkeyAction>,
-        ctx: egui::Context,
-    ) -> Self {
+    pub fn start(hotkeys: HotkeySettings, tx: Sender<HotkeyAction>, ctx: egui::Context) -> Self {
         let thread_id = Arc::new(AtomicU32::new(0));
         let tid_clone = Arc::clone(&thread_id);
 
@@ -132,11 +128,7 @@ pub struct GlobalHotkeyManager;
 
 #[cfg(not(windows))]
 impl GlobalHotkeyManager {
-    pub fn start(
-        _hotkeys: HotkeySettings,
-        _tx: Sender<HotkeyAction>,
-        _ctx: egui::Context,
-    ) -> Self {
+    pub fn start(_hotkeys: HotkeySettings, _tx: Sender<HotkeyAction>, _ctx: egui::Context) -> Self {
         Self
     }
 

@@ -58,12 +58,7 @@ pub fn is_excluded_desktop_or_app_exe(exe_name: &str) -> bool {
 }
 
 /// Returns true if a window rectangle fills >= 95% of its monitor (fullscreen / borderless game).
-pub fn covers_monitor_fullscreen(
-    win_w: i32,
-    win_h: i32,
-    mon_w: i32,
-    mon_h: i32,
-) -> bool {
+pub fn covers_monitor_fullscreen(win_w: i32, win_h: i32, mon_w: i32, mon_h: i32) -> bool {
     if win_w <= 0 || win_h <= 0 || mon_w <= 0 || mon_h <= 0 {
         return false;
     }

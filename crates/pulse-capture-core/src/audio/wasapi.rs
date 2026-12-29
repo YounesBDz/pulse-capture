@@ -22,9 +22,7 @@ use windows::Win32::Media::Audio::{
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
-use windows::Win32::Media::KernelStreaming::{
-    KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE,
-};
+use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
@@ -323,7 +321,8 @@ fn run_wasapi_thread(
                 break;
             }
 
-            let is_silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null();
+            let is_silent =
+                (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null();
             let stereo_48k = if is_silent || num_frames == 0 {
                 let out_frames = if sample_rate == TARGET_SAMPLE_RATE {
                     num_frames as usize
@@ -402,7 +401,13 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for ProcessLoopbackCompletion
 /// (capturing ONLY that process tree's audio and excluding Discord/Spotify/browsers).
 fn init_process_loopback_client(
     pid: u32,
-) -> Result<(IAudioClient, IAudioCaptureClient, u32, usize, SampleEncoding)> {
+) -> Result<(
+    IAudioClient,
+    IAudioCaptureClient,
+    u32,
+    usize,
+    SampleEncoding,
+)> {
     let mut act_params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -489,7 +494,13 @@ fn init_process_loopback_client(
 fn init_wasapi_client(
     source: WasapiSource,
     device_id: Option<&str>,
-) -> Result<(IAudioClient, IAudioCaptureClient, u32, usize, SampleEncoding)> {
+) -> Result<(
+    IAudioClient,
+    IAudioCaptureClient,
+    u32,
+    usize,
+    SampleEncoding,
+)> {
     if let WasapiSource::ProcessLoopback(pid) = source {
         return init_process_loopback_client(pid);
     }
@@ -516,7 +527,9 @@ fn init_wasapi_client(
     // SAFETY: `GetMixFormat` returns a CoTaskMem-allocated `WAVEFORMATEX`.
     let format_ptr = unsafe { audio_client.GetMixFormat()? };
     if format_ptr.is_null() {
-        return Err(CaptureError::Audio("WASAPI GetMixFormat returned null".into()));
+        return Err(CaptureError::Audio(
+            "WASAPI GetMixFormat returned null".into(),
+        ));
     }
 
     let (sample_rate, channels, encoding) = {
@@ -584,7 +597,13 @@ fn init_wasapi_client(
 
     let capture_client: IAudioCaptureClient = unsafe { audio_client.GetService()? };
 
-    Ok((audio_client, capture_client, sample_rate, channels, encoding))
+    Ok((
+        audio_client,
+        capture_client,
+        sample_rate,
+        channels,
+        encoding,
+    ))
 }
 
 unsafe fn decode_to_stereo_f32(

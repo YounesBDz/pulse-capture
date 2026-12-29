@@ -13,9 +13,9 @@ pub mod encoder;
 #[cfg(windows)]
 pub mod engine;
 pub mod error;
-pub mod gallery;
 #[cfg(windows)]
 pub mod fmp4;
+pub mod gallery;
 #[cfg(windows)]
 pub mod muxer;
 #[cfg(windows)]

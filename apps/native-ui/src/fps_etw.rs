@@ -86,9 +86,9 @@ impl EtwFpsMonitor {
         use windows::Win32::System::Diagnostics::Etw::{
             CONTROLTRACE_HANDLE, ControlTraceW, EVENT_CONTROL_CODE_ENABLE_PROVIDER, EVENT_RECORD,
             EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
-            EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
-            PROCESS_TRACE_MODE_REAL_TIME, ProcessTrace, StartTraceW, TRACE_LEVEL_INFORMATION,
-            WNODE_FLAG_TRACED_GUID,
+            EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW,
+            PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, ProcessTrace,
+            StartTraceW, TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
         };
         use windows::core::{GUID, PCWSTR, PWSTR};
 
@@ -141,8 +141,7 @@ impl EtwFpsMonitor {
             .chain(std::iter::once(0))
             .collect();
 
-        let props_size =
-            std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + session_w.len() * 2 + 64;
+        let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + session_w.len() * 2 + 64;
         let mut props_buf = vec![0u8; props_size];
         let props = unsafe { &mut *(props_buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES) };
         props.Wnode.BufferSize = props_size as u32;

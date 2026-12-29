@@ -14,16 +14,16 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaBuffer, IMFSample, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_VERSION, MFSTARTUP_NOSOCKET, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
+    IMFActivate, IMFMediaBuffer, IMFSample, IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+    MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows_core::Interface;
@@ -77,17 +77,34 @@ impl MfH264Encoder {
             let mut actual_codec = VideoCodec::H264;
             let (mft, is_hardware, sps_pps_cache, out_buffer_size, provides_samples) =
                 if try_hardware && cfg.codec == VideoCodec::Hevc {
-                    if let Ok(hevc_ok) =
-                        configure_mf_mft(true, VideoCodec::Hevc, width, height, fps, cfg.bitrate_bps)
-                    {
+                    if let Ok(hevc_ok) = configure_mf_mft(
+                        true,
+                        VideoCodec::Hevc,
+                        width,
+                        height,
+                        fps,
+                        cfg.bitrate_bps,
+                    ) {
                         actual_codec = VideoCodec::Hevc;
                         hevc_ok
-                    } else if let Ok(h264_hw) =
-                        configure_mf_mft(true, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)
-                    {
+                    } else if let Ok(h264_hw) = configure_mf_mft(
+                        true,
+                        VideoCodec::H264,
+                        width,
+                        height,
+                        fps,
+                        cfg.bitrate_bps,
+                    ) {
                         h264_hw
                     } else {
-                        configure_mf_mft(false, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)?
+                        configure_mf_mft(
+                            false,
+                            VideoCodec::H264,
+                            width,
+                            height,
+                            fps,
+                            cfg.bitrate_bps,
+                        )?
                     }
                 } else if try_hardware {
                     match configure_mf_mft(
@@ -516,8 +533,7 @@ fn configure_mf_mft(
     }
 
     let out_info = unsafe { mft.GetOutputStreamInfo(0)? };
-    let provides_samples =
-        (out_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)) != 0;
+    let provides_samples = (out_info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)) != 0;
     let out_buffer_size = out_info.cbSize.max(width * height);
 
     unsafe {
@@ -525,7 +541,13 @@ fn configure_mf_mft(
         mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     }
 
-    Ok((mft, hardware, sps_pps_cache, out_buffer_size, provides_samples))
+    Ok((
+        mft,
+        hardware,
+        sps_pps_cache,
+        out_buffer_size,
+        provides_samples,
+    ))
 }
 
 #[inline]

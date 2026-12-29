@@ -5,8 +5,8 @@ use std::io::BufWriter;
 use std::path::Path;
 
 use mp4::{
-    AacConfig, AudioObjectType, AvcConfig, Bytes, ChannelConfig, MediaConfig, Mp4Config,
-    Mp4Sample, Mp4Writer, SampleFreqIndex, TrackConfig, TrackType,
+    AacConfig, AudioObjectType, AvcConfig, Bytes, ChannelConfig, MediaConfig, Mp4Config, Mp4Sample,
+    Mp4Writer, SampleFreqIndex, TrackConfig, TrackType,
 };
 
 use crate::audio::aac::{AAC_BITRATE_BPS, EncodedAudioPacket};
@@ -120,7 +120,11 @@ impl PulseMp4Muxer {
     /// Writes an encoded H.264 Annex-B video packet using exact inter-frame QPC durations.
     pub fn write_video(&mut self, pkt: EncodedVideoPacket) -> Result<()> {
         if let Some(prev) = self.pending_video.replace(pkt) {
-            let next_pts = self.pending_video.as_ref().map(|p| p.pts_90k).unwrap_or(prev.pts_90k);
+            let next_pts = self
+                .pending_video
+                .as_ref()
+                .map(|p| p.pts_90k)
+                .unwrap_or(prev.pts_90k);
             let raw_dur = next_pts.saturating_sub(prev.pts_90k);
             // Clamp degenerate 0-tick or huge pause gaps to sane bounds while tracking exact time.
             let dur = if raw_dur == 0 {
@@ -145,7 +149,8 @@ impl PulseMp4Muxer {
             is_sync: true,
             bytes: Bytes::copy_from_slice(&pkt.data),
         };
-        self.writer.write_sample(AUDIO_TRACK_ID + idx as u32, &sample)?;
+        self.writer
+            .write_sample(AUDIO_TRACK_ID + idx as u32, &sample)?;
         self.total_audio_48k[idx] += pkt.duration_48k as u64;
         Ok(())
     }
@@ -290,12 +295,11 @@ mod tests {
     fn muxes_multi_track_mp4_with_separate_system_and_mic_tracks() {
         let tmp = std::env::temp_dir().join("pulse_multitrack_test.mp4");
         let sps_pps = [
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28,
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE,
+            0x3C, 0x80,
         ];
-        let mut muxer =
-            PulseMp4Muxer::create_with_audio_tracks(&tmp, 1280, 720, 60, &sps_pps, 2)
-                .expect("create 2-audio-track mp4");
+        let mut muxer = PulseMp4Muxer::create_with_audio_tracks(&tmp, 1280, 720, 60, &sps_pps, 2)
+            .expect("create 2-audio-track mp4");
         muxer
             .write_video(EncodedVideoPacket {
                 data: vec![0, 0, 0, 1, 0x65, 0x88, 0x84],
@@ -323,7 +327,11 @@ mod tests {
         let f = File::open(&tmp).expect("reopen");
         let size = f.metadata().unwrap().len();
         let reader = mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).expect("read");
-        assert_eq!(reader.tracks().len(), 3, "expected 1 video + 2 audio tracks");
+        assert_eq!(
+            reader.tracks().len(),
+            3,
+            "expected 1 video + 2 audio tracks"
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 }

@@ -26,8 +26,14 @@ pub fn is_enabled() -> bool {
     };
     use windows::core::PCWSTR;
 
-    let subkey_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
-    let value_w: Vec<u16> = VALUE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let subkey_w: Vec<u16> = RUN_SUBKEY
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value_w: Vec<u16> = VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut hkey = HKEY::default();
     if unsafe {
         RegOpenKeyExW(
@@ -80,8 +86,14 @@ pub fn set_enabled(enabled: bool, minimized: bool) -> Result<(), String> {
     };
     use windows::core::PCWSTR;
 
-    let subkey_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
-    let value_w: Vec<u16> = VALUE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+    let subkey_w: Vec<u16> = RUN_SUBKEY
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value_w: Vec<u16> = VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
 
     let mut hkey = HKEY::default();
     let open_res = unsafe {
@@ -102,9 +114,8 @@ pub fn set_enabled(enabled: bool, minimized: bool) -> Result<(), String> {
             .map_err(|e| format!("Could not resolve executable path: {e}"))?;
         let cmd = format_startup_command(&exe, minimized);
         let cmd_w: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(cmd_w.as_ptr() as *const u8, cmd_w.len() * 2)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(cmd_w.as_ptr() as *const u8, cmd_w.len() * 2) };
         let wr = unsafe {
             RegSetValueExW(
                 hkey,

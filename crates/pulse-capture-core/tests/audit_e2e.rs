@@ -148,11 +148,17 @@ fn gallery_list_rename_delete_and_error_cases() {
 fn resolution_scaler_dimensions_are_even_and_preserve_aspect() {
     assert_eq!(resolve_target_dimensions(3840, 2160, "1080p"), (1920, 1080));
     assert_eq!(resolve_target_dimensions(2560, 1440, "720p"), (1280, 720));
-    assert_eq!(resolve_target_dimensions(1920, 1080, "Native"), (1920, 1080));
+    assert_eq!(
+        resolve_target_dimensions(1920, 1080, "Native"),
+        (1920, 1080)
+    );
     // Never upscales smaller sources
     assert_eq!(resolve_target_dimensions(1280, 720, "1080p"), (1280, 720));
     // Rounds odd dimensions down to even
-    assert_eq!(resolve_target_dimensions(1919, 1079, "Native"), (1918, 1078));
+    assert_eq!(
+        resolve_target_dimensions(1919, 1079, "Native"),
+        (1918, 1078)
+    );
 }
 
 #[test]
@@ -195,11 +201,7 @@ fn wasapi_audio_device_enumeration_works() {
     let outputs = enumerate_audio_devices(false);
     let mics = enumerate_audio_devices(true);
     // Should succeed cleanly on Windows without panicking; at least 0+ active devices.
-    println!(
-        "WASAPI outputs: {}, mics: {}",
-        outputs.len(),
-        mics.len()
-    );
+    println!("WASAPI outputs: {}, mics: {}", outputs.len(), mics.len());
 }
 
 #[cfg(windows)]
@@ -208,7 +210,10 @@ fn real_hardware_record_pause_resume_stop_and_lossless_trim() {
     let _guard = HW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("rec_e2e");
     let gpu = detect_gpu();
-    println!("Detected GPU: {} (NVENC: {})", gpu.name, gpu.nvenc_available);
+    println!(
+        "Detected GPU: {} (NVENC: {})",
+        gpu.name, gpu.nvenc_available
+    );
 
     let mut settings = AppSettings::default();
     settings.output_dir = dir.to_string_lossy().into_owned();
@@ -242,10 +247,21 @@ fn real_hardware_record_pause_resume_stop_and_lossless_trim() {
     let info = engine.stop_recording().expect("stop real recording");
     assert!(!engine.is_recording());
     assert_eq!(info.output_path, rec_path);
-    assert!(info.video_frames >= 30, "expected >=30 video frames, got {}", info.video_frames);
-    assert!(info.audio_frames >= 10, "expected >=10 audio frames, got {}", info.audio_frames);
+    assert!(
+        info.video_frames >= 30,
+        "expected >=30 video frames, got {}",
+        info.video_frames
+    );
+    assert!(
+        info.audio_frames >= 10,
+        "expected >=10 audio frames, got {}",
+        info.audio_frames
+    );
     if gpu.nvenc_available {
-        assert_eq!(info.nvenc_host_bytes, 0, "NVENC zero-copy must have host_bytes == 0");
+        assert_eq!(
+            info.nvenc_host_bytes, 0,
+            "NVENC zero-copy must have host_bytes == 0"
+        );
     }
     assert!(
         info.av_end_delta_ms.abs() < 60.0,
@@ -265,8 +281,9 @@ fn real_hardware_record_pause_resume_stop_and_lossless_trim() {
     let trimmed = trim_mp4_lossless(&path_buf, 0.2, 1.8).expect("lossless trim real MP4");
     let tsize = fs::metadata(&trimmed).expect("trimmed mp4 exists").len();
     assert!(tsize > 5_000, "trimmed MP4 too small: {tsize}");
-    let t_reader = mp4::Mp4Reader::read_header(BufReader::new(File::open(&trimmed).unwrap()), tsize)
-        .expect("trimmed MP4 parses cleanly");
+    let t_reader =
+        mp4::Mp4Reader::read_header(BufReader::new(File::open(&trimmed).unwrap()), tsize)
+            .expect("trimmed MP4 parses cleanly");
     assert!(!t_reader.tracks().is_empty());
 
     println!(
@@ -317,7 +334,9 @@ fn real_hardware_instant_replay_save_and_recording_handoff() {
         .expect("start recording while replay armed");
     assert!(engine.is_recording());
     thread::sleep(Duration::from_millis(1200));
-    let _fin = engine.stop_recording().expect("stop recording after handoff");
+    let _fin = engine
+        .stop_recording()
+        .expect("stop recording after handoff");
     assert!(!engine.is_recording());
     assert!(
         engine.is_replay_active(),

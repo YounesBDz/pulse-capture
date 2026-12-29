@@ -100,9 +100,7 @@ pub fn play_cue(cue: SoundCue, enabled: bool) {
     let wav = wav_bytes(cue);
     #[cfg(windows)]
     {
-        use windows::Win32::Media::Audio::{
-            PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT,
-        };
+        use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
         use windows::core::PCWSTR;
 
         // SAFETY: `wav` is backed by a `'static` `OnceLock<Vec<u8>>` so the pointer stays valid

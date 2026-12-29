@@ -188,7 +188,12 @@ impl FragmentedMp4Muxer {
             if !self.frag_audio[idx].is_empty() {
                 let a = std::mem::take(&mut self.frag_audio[idx]);
                 let dur_sum: u64 = a.iter().map(|s| s.duration as u64).sum();
-                active.push((AUDIO_TRACK_ID + idx as u32, self.frag_audio_base_dts[idx], a, false));
+                active.push((
+                    AUDIO_TRACK_ID + idx as u32,
+                    self.frag_audio_base_dts[idx],
+                    a,
+                    false,
+                ));
                 self.frag_audio_base_dts[idx] += dur_sum;
             }
         }
@@ -286,7 +291,7 @@ pub fn annexb_to_length_prefixed(annexb: &[u8], codec: VideoCodec) -> Vec<u8> {
             continue;
         }
         let skip = match codec {
-            VideoCodec::H264 => (nal[0] & 0x1F) == 9,         // H.264 AUD
+            VideoCodec::H264 => (nal[0] & 0x1F) == 9, // H.264 AUD
             VideoCodec::Hevc => ((nal[0] >> 1) & 0x3F) == 35, // HEVC AUD
         };
         if skip {
@@ -504,7 +509,9 @@ fn append_empty_stbl_tables(stbl: &mut Vec<u8>) {
 fn build_avcc(annexb: &[u8]) -> Result<Vec<u8>> {
     let (sps, pps) = extract_sps_pps(annexb)?;
     if sps.len() < 4 {
-        return Err(CaptureError::Pipeline("H.264 SPS too short for avcC".into()));
+        return Err(CaptureError::Pipeline(
+            "H.264 SPS too short for avcC".into(),
+        ));
     }
     let mut b = Vec::with_capacity(16 + sps.len() + pps.len());
     b.push(1); // configurationVersion
@@ -636,13 +643,18 @@ fn build_audio_trak(track_id: u32) -> Vec<u8> {
     let mut esds = Vec::with_capacity(48);
     esds.extend_from_slice(&0u32.to_be_bytes()); // version + flags
     esds.extend_from_slice(&[
-        0x03, 0x19, // ES_DescrTag, len 25
-        0x00, track_id as u8, // ES_ID
-        0x00, // flags
-        0x04, 0x11, // DecoderConfigDescrTag, len 17
+        0x03,
+        0x19, // ES_DescrTag, len 25
+        0x00,
+        track_id as u8, // ES_ID
+        0x00,           // flags
+        0x04,
+        0x11, // DecoderConfigDescrTag, len 17
         0x40, // objectTypeIndication = MPEG-4 Audio
         0x15, // streamType = AudioStream (5<<2 | 1)
-        0x00, 0x00, 0x00, // bufferSizeDB
+        0x00,
+        0x00,
+        0x00, // bufferSizeDB
     ]);
     esds.extend_from_slice(&AAC_BITRATE_BPS.to_be_bytes()); // maxBitrate
     esds.extend_from_slice(&AAC_BITRATE_BPS.to_be_bytes()); // avgBitrate
@@ -704,8 +716,8 @@ mod tests {
     #[test]
     fn fmp4_flushes_crash_safe_fragments_for_h264_and_hevc() {
         let h264_params = [
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28,
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0x00, 0x00, 0x00, 0x01, 0x68, 0xEE,
+            0x3C, 0x80,
         ];
         let tmp = std::env::temp_dir().join("pulse_fmp4_crash_test.mp4");
         let mut muxer =
@@ -740,7 +752,10 @@ mod tests {
                 is_keyframe: true,
             })
             .unwrap();
-        assert_eq!(muxer.fragments_flushed, 1, "GOP boundary must flush moof+mdat immediately");
+        assert_eq!(
+            muxer.fragments_flushed, 1,
+            "GOP boundary must flush moof+mdat immediately"
+        );
         // Drop WITHOUT calling `finish()` to simulate a sudden crash / power loss!
         drop(muxer);
 
@@ -787,10 +802,16 @@ mod tests {
         };
 
         let engine = crate::engine::RecordingEngine::new();
-        let path = engine.start_recording(&cfg).expect("start HEVC fMP4 recording");
+        let path = engine
+            .start_recording(&cfg)
+            .expect("start HEVC fMP4 recording");
         std::thread::sleep(std::time::Duration::from_millis(1200));
         let info = engine.stop_recording().expect("stop HEVC fMP4 recording");
-        assert!(info.video_frames >= 10, "expected >=10 HEVC frames, got {}", info.video_frames);
+        assert!(
+            info.video_frames >= 10,
+            "expected >=10 HEVC frames, got {}",
+            info.video_frames
+        );
 
         // Verify the resulting fMP4 parses cleanly with ffprobe if installed!
         if let Ok(out) = std::process::Command::new("ffprobe")
