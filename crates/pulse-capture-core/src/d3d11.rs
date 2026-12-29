@@ -205,6 +205,10 @@ impl D3d11Context {
 
         // Wrap `IDXGIDevice` as WinRT `IDirect3DDevice` for `Direct3D11CaptureFramePool`.
         let dxgi_device: IDXGIDevice = device.cast()?;
+        // Request highest GPU scheduling priority so 99% GPU games don't starve 120 FPS capture/encode.
+        unsafe {
+            let _ = dxgi_device.SetGPUThreadPriority(7);
+        }
         // SAFETY: Valid `IDXGIDevice` queried from our D3D11 device.
         let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)? };
         let winrt_device: IDirect3DDevice = inspectable.cast()?;

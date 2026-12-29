@@ -178,7 +178,6 @@ fn run(args: Args) -> Result<()> {
 
     // Wait for the first WGC frame so video and audio share the exact same t=0 anchor.
     let first_frame = capture
-        .frames()
         .recv_timeout(Duration::from_secs(2))
         .context("Timed out waiting for first WGC frame")?;
 
@@ -202,7 +201,7 @@ fn run(args: Args) -> Result<()> {
         muxer.write_video(pkt)?;
     }
     let mut last_video_hns: i64 = 0;
-    let mut last_texture = first_frame.texture;
+    let mut last_frame = first_frame;
 
     info!(
         output = %args.output.display(),
@@ -224,8 +223,8 @@ fn run(args: Args) -> Result<()> {
         }
 
         // 2. Receive WGC frames (short timeout so audio cadence stays tight even on static desktop).
-        match capture.frames().recv_timeout(Duration::from_millis(6)) {
-            Ok(frame) => {
+        match capture.recv_timeout(Duration::from_millis(6)) {
+            Some(frame) => {
                 let rel_hns = clock.relative_hns(frame.system_relative_time_hns);
                 // Pace to target FPS if desktop refreshes faster than target (e.g. 144Hz -> 60fps).
                 if rel_hns - last_video_hns >= (min_frame_interval_hns * 85) / 100 {
@@ -236,17 +235,17 @@ fn run(args: Args) -> Result<()> {
                         muxer.write_video(pkt)?;
                     }
                     last_video_hns = rel_hns;
-                    last_texture = frame.texture;
+                    last_frame = frame;
                 }
             }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+            None => {
                 // Static desktop: WGC only fires on damage. Repeat last GPU texture at ~30 fps
                 // cadence so A/V live delta stays < 35 ms and players seek cleanly.
                 let now_hns = clock.elapsed_hns();
                 let keepalive_hns = (min_frame_interval_hns * 2).max(333_333);
                 if now_hns - last_video_hns >= keepalive_hns {
                     let pts_90k = MasterClock::hns_to_90k(now_hns);
-                    let packets = video_encoder.encode_texture(&last_texture, pts_90k, false)?;
+                    let packets = video_encoder.encode_texture(&last_frame.texture, pts_90k, false)?;
                     for pkt in packets {
                         sync_mon.record_video(pkt.pts_90k);
                         muxer.write_video(pkt)?;
@@ -254,7 +253,6 @@ fn run(args: Args) -> Result<()> {
                     last_video_hns = now_hns;
                 }
             }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
 
         // 3. Emit all due 1024-sample AAC frames anchored to the QPC master clock.

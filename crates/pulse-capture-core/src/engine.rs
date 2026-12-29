@@ -13,6 +13,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_USAGE_STAGING, ID3D11Resource, ID3D11Texture2D,
 };
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows_core::Interface;
 
@@ -61,6 +64,88 @@ impl ActiveMuxer {
             Self::Fragmented(m) => m.finish(end_pts_90k),
         }
     }
+}
+
+enum MuxCmd {
+    Video(crate::encoder::EncodedVideoPacket),
+    Audio(usize, crate::audio::aac::EncodedAudioPacket),
+    Finish(u64),
+}
+
+/// Asynchronous disk-writer wrapper around `ActiveMuxer` so MP4 / fragmented fMP4 disk flushes
+/// NEVER stall the 8.33 ms 120 FPS capture & GPU encode thread.
+struct AsyncMuxer {
+    tx: crossbeam_channel::Sender<MuxCmd>,
+    handle: JoinHandle<Result<(u64, u64)>>,
+}
+
+impl AsyncMuxer {
+    fn spawn(mut muxer: ActiveMuxer) -> Result<Self> {
+        let (tx, rx) = crossbeam_channel::bounded::<MuxCmd>(384);
+        let handle = thread::Builder::new()
+            .name("pulse-muxer-writer".into())
+            .spawn(move || {
+                let mut end_pts = 0u64;
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        MuxCmd::Video(pkt) => muxer.write_video(pkt)?,
+                        MuxCmd::Audio(idx, pkt) => muxer.write_audio_track(idx, &pkt)?,
+                        MuxCmd::Finish(pts) => {
+                            end_pts = pts;
+                            break;
+                        }
+                    }
+                }
+                muxer.finish(end_pts)
+            })
+            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn muxer thread: {e}")))?;
+        Ok(Self { tx, handle })
+    }
+
+    fn write_video(&mut self, pkt: crate::encoder::EncodedVideoPacket) -> Result<()> {
+        self.tx
+            .send(MuxCmd::Video(pkt))
+            .map_err(|_| CaptureError::Pipeline("Async muxer writer thread terminated early".into()))
+    }
+
+    fn write_audio_track(
+        &mut self,
+        idx: usize,
+        pkt: &crate::audio::aac::EncodedAudioPacket,
+    ) -> Result<()> {
+        self.tx
+            .send(MuxCmd::Audio(idx, pkt.clone()))
+            .map_err(|_| CaptureError::Pipeline("Async muxer writer thread terminated early".into()))
+    }
+
+    fn finish(self, end_pts_90k: u64) -> Result<(u64, u64)> {
+        let _ = self.tx.send(MuxCmd::Finish(end_pts_90k));
+        drop(self.tx);
+        self.handle
+            .join()
+            .map_err(|_| CaptureError::Pipeline("Async muxer writer thread panicked".into()))?
+    }
+}
+
+/// Raises the current multimedia capture thread to `THREAD_PRIORITY_HIGHEST` so 99% GPU/CPU
+/// games never starve 120 FPS capture pacing.
+fn boost_capture_thread_priority() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+/// Computes exact Constant Frame Rate (CFR) 90 kHz PTS for `frame_idx` at `fps`
+/// (e.g. exact 750-tick / 8.333 ms cadence at 120 FPS with zero VFR jitter).
+#[inline]
+fn exact_cfr_pts_90k(frame_idx: u64, fps: u32) -> u64 {
+    ((frame_idx as u128 * 90_000u128) / (fps.max(1) as u128)) as u64
+}
+
+/// Computes exact drift-free rational schedule time (100 ns units) for `frame_idx` at `fps`.
+#[inline]
+fn exact_frame_due_hns(frame_idx: u64, fps: u32) -> i64 {
+    ((frame_idx as i128 * 10_000_000i128) / (fps.max(1) as i128)) as i64
 }
 
 /// Starts either per-app WASAPI Process Loopback (if `game_audio_only` is enabled and a target
@@ -694,7 +779,7 @@ fn run_recording_inner(
             + (discord_aac_encoder.is_some() as u8)
             + (mic_aac_encoder.is_some() as u8);
 
-        let muxer = if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
+        let muxer = AsyncMuxer::spawn(if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
             ActiveMuxer::Fragmented(Box::new(FragmentedMp4Muxer::create(
                 &output_path,
                 out_w as u16,
@@ -713,7 +798,7 @@ fn run_recording_inner(
                 &sps_pps,
                 audio_track_count,
             )?))
-        };
+        })?;
 
         Ok((
             capture,
@@ -764,9 +849,8 @@ fn run_recording_inner(
     let mut sync_mon = AvSyncMonitor::default();
 
     let first_frame = capture
-        .frames()
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|_| CaptureError::Pipeline("Timed out waiting for first WGC frame".into()))?;
+        .ok_or_else(|| CaptureError::Pipeline("Timed out waiting for first WGC frame".into()))?;
 
     if let Some(ref lb) = loopback {
         while lb.chunks().try_recv().is_ok() {}
@@ -775,6 +859,7 @@ fn run_recording_inner(
         while m.chunks().try_recv().is_ok() {}
     }
 
+    boost_capture_thread_priority();
     let clock = MasterClock::start_now();
     let wall_start = Instant::now();
     let fps = settings.fps.max(15);
@@ -805,8 +890,10 @@ fn run_recording_inner(
         sync_mon.record_video(pkt.pts_90k);
         muxer.write_video(pkt)?;
     }
-    let mut last_texture = first_frame.texture;
-    let mut next_frame_hns: i64 = frame_interval_hns;
+    // Keep the full `CapturedFrame` alive so DWM cannot overwrite its texture until replaced.
+    let mut last_frame = first_frame;
+    let mut frame_idx: u64 = 1;
+    let mut next_frame_hns: i64 = exact_frame_due_hns(frame_idx, fps);
 
     let mut fps_window_start = Instant::now();
     let mut fps_window_frames = 1u64;
@@ -817,7 +904,7 @@ fn run_recording_inner(
         output = %output_path.display(),
         target_fps = fps,
         backend = video_encoder.backend_label(),
-        "Engine recording loop started"
+        "Engine recording loop started (CFR + async disk writer + high priority)"
     );
 
     while !stop.load(Ordering::Relaxed) {
@@ -826,7 +913,7 @@ fn run_recording_inner(
                 pause_started_hns = Some(clock.elapsed_hns());
             }
             // Drain incoming frames & audio while paused so buffers stay fresh.
-            while capture.frames().try_recv().is_ok() {}
+            let _ = capture.try_take_latest();
             if let Some(ref lb) = loopback {
                 while lb.chunks().try_recv().is_ok() {}
             }
@@ -841,9 +928,9 @@ fn run_recording_inner(
             paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
         }
 
-        // 1. Always keep the freshest GPU texture from WGC without blocking.
-        while let Ok(frame) = capture.frames().try_recv() {
-            last_texture = frame.texture;
+        // 1. Always keep the freshest GPU frame from WGC without blocking.
+        if let Some(frame) = capture.try_take_latest() {
+            last_frame = frame;
         }
 
         // 2. Drain WASAPI loopback, Discord voice, & mic chunks into the drift-locked mixer.
@@ -879,36 +966,38 @@ fn run_recording_inner(
             }
         }
 
-        // 3. QPC-paced encode at exact target FPS (60 / 120 FPS) with low-CPU wait.
+        // 3. QPC-paced exact CFR encode at target FPS (60 / 120 FPS) with zero timestamp jitter.
         let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
         counters
             .elapsed_tenths
             .store((now_hns / 1_000_000) as u64, Ordering::Relaxed);
         if now_hns >= next_frame_hns {
-            let pts_90k = MasterClock::hns_to_90k(now_hns);
+            let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
             let enc_tex = match scaler {
-                Some(ref s) => s.scale(&last_texture)?,
-                None => &last_texture,
+                Some(ref s) => s.scale(&last_frame.texture)?,
+                None => &last_frame.texture,
             };
             for pkt in video_encoder.encode_texture(enc_tex, pts_90k, false)? {
                 sync_mon.record_video(pkt.pts_90k);
                 muxer.write_video(pkt)?;
                 fps_window_frames += 1;
             }
-            // Advance target schedule; if encoder fell behind by >2 frames, resync to now.
-            next_frame_hns += frame_interval_hns;
-            if now_hns - next_frame_hns > frame_interval_hns * 2 {
-                next_frame_hns = now_hns + frame_interval_hns;
+            frame_idx += 1;
+            next_frame_hns = exact_frame_due_hns(frame_idx, fps);
+            // If encoder fell behind by >3 frames (e.g., OS stall), catch up frame_idx cleanly
+            // so A/V stays locked without speeding up playback.
+            if now_hns - next_frame_hns > frame_interval_hns * 3 {
+                frame_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
             let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
-            if wait_us > 1200 {
+            if wait_us > 1500 {
                 // Sleep in 1 ms granularity (with `timeBeginPeriod(1)`), waking early on new WGC frame.
-                if let Ok(frame) = capture
-                    .frames()
-                    .recv_timeout(Duration::from_micros((wait_us - 500).min(4000)))
+                if let Some(frame) =
+                    capture.recv_timeout(Duration::from_micros((wait_us - 800).min(4000)))
                 {
-                    last_texture = frame.texture;
+                    last_frame = frame;
                 }
             } else if wait_us > 250 {
                 thread::yield_now();
@@ -1172,9 +1261,8 @@ fn run_replay_inner(
     );
     mixer.set_mic_noise_gate(settings.mic_noise_gate);
     let first_frame = capture
-        .frames()
         .recv_timeout(Duration::from_secs(2))
-        .map_err(|_| CaptureError::Pipeline("Timed out waiting for first replay frame".into()))?;
+        .ok_or_else(|| CaptureError::Pipeline("Timed out waiting for first replay frame".into()))?;
 
     if let Some(ref lb) = loopback {
         while lb.chunks().try_recv().is_ok() {}
@@ -1183,6 +1271,7 @@ fn run_replay_inner(
         while m.chunks().try_recv().is_ok() {}
     }
 
+    boost_capture_thread_priority();
     let clock = MasterClock::start_now();
     let fps = settings.fps.max(15);
     let frame_interval_hns = 10_000_000i64 / (fps as i64);
@@ -1211,8 +1300,9 @@ fn run_replay_inner(
             rg.push_video(p);
         }
     }
-    let mut last_texture = first_frame.texture;
-    let mut next_frame_hns = frame_interval_hns;
+    let mut last_frame = first_frame;
+    let mut frame_idx: u64 = 1;
+    let mut next_frame_hns = exact_frame_due_hns(frame_idx, fps);
     let mut last_stat_update = Instant::now();
     let mut replay_fps_frames = 1u64;
 
@@ -1220,12 +1310,12 @@ fn run_replay_inner(
         seconds = settings.replay_seconds,
         fps,
         backend = video_encoder.backend_label(),
-        "Instant Replay background ring buffer armed"
+        "Instant Replay background ring buffer armed (CFR + high priority)"
     );
 
     while !stop.load(Ordering::Relaxed) {
-        while let Ok(frame) = capture.frames().try_recv() {
-            last_texture = frame.texture;
+        if let Some(frame) = capture.try_take_latest() {
+            last_frame = frame;
         }
         let mut peak_permille = 0u64;
         if let Some(ref lb) = loopback {
@@ -1261,10 +1351,10 @@ fn run_replay_inner(
 
         let now_hns = clock.elapsed_hns();
         if now_hns >= next_frame_hns {
-            let pts_90k = MasterClock::hns_to_90k(now_hns);
+            let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
             let enc_tex = match scaler {
-                Some(ref s) => s.scale(&last_texture).unwrap_or(&last_texture),
-                None => &last_texture,
+                Some(ref s) => s.scale(&last_frame.texture).unwrap_or(&last_frame.texture),
+                None => &last_frame.texture,
             };
             if let Ok(pkts) = video_encoder.encode_texture(enc_tex, pts_90k, false)
                 && let Ok(mut rg) = ring.lock()
@@ -1274,18 +1364,19 @@ fn run_replay_inner(
                     replay_fps_frames += 1;
                 }
             }
-            next_frame_hns += frame_interval_hns;
-            if now_hns - next_frame_hns > frame_interval_hns * 2 {
-                next_frame_hns = now_hns + frame_interval_hns;
+            frame_idx += 1;
+            next_frame_hns = exact_frame_due_hns(frame_idx, fps);
+            if now_hns - next_frame_hns > frame_interval_hns * 3 {
+                frame_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
             let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
-            if wait_us > 1200 {
-                if let Ok(frame) = capture
-                    .frames()
-                    .recv_timeout(Duration::from_micros((wait_us - 500).min(4000)))
+            if wait_us > 1500 {
+                if let Some(frame) =
+                    capture.recv_timeout(Duration::from_micros((wait_us - 800).min(4000)))
                 {
-                    last_texture = frame.texture;
+                    last_frame = frame;
                 }
             } else if wait_us > 250 {
                 thread::yield_now();
@@ -1405,9 +1496,8 @@ fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<
         let d3d = D3d11Context::create_best()?;
         let capture = start_capture_for_settings(&d3d, settings)?;
         let frame = capture
-            .frames()
             .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| CaptureError::Pipeline("Timed out waiting for screenshot frame".into()))?;
+            .ok_or_else(|| CaptureError::Pipeline("Timed out waiting for screenshot frame".into()))?;
         capture.stop();
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -1498,4 +1588,86 @@ fn samples_level_permille(samples: &[f32]) -> u64 {
     // Gentle perceptual curve so quiet speech & loud game explosions both animate cleanly.
     let boosted = (rms * 3.2).sqrt().clamp(0.0, 1.0);
     (boosted * 1000.0).round() as u64
+}
+
+#[cfg(test)]
+mod cfr_120fps_tests {
+    use super::*;
+
+    #[test]
+    fn exact_cfr_120fps_has_zero_timestamp_jitter() {
+        for i in 1..=1000u64 {
+            let prev = exact_cfr_pts_90k(i - 1, 120);
+            let cur = exact_cfr_pts_90k(i, 120);
+            assert_eq!(cur - prev, 750, "120 FPS must be exact 750 ticks (8.333 ms) per frame");
+        }
+        assert_eq!(exact_frame_due_hns(120, 120), 10_000_000);
+    }
+
+    #[test]
+    #[ignore = "requires live display and hardware GPU encoder"]
+    fn live_120fps_cfr_pacing_benchmark() {
+        let tmp_dir = std::env::temp_dir().join("pulse_120fps_bench");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let cfg = AppSettings {
+            output_dir: tmp_dir.to_string_lossy().into_owned(),
+            fps: 120,
+            bitrate_mbps: 36,
+            resolution: "1080p".into(),
+            video_codec: "h264".into(),
+            crash_safe_fmp4: true,
+            audio_loopback: true,
+            audio_mic: false,
+            ..Default::default()
+        };
+
+        let engine = RecordingEngine::new();
+        let path = engine.start_recording(&cfg).expect("start 120 FPS recording");
+        std::thread::sleep(Duration::from_millis(2500));
+        let info = engine.stop_recording().expect("stop 120 FPS recording");
+        let achieved_fps = info.video_frames as f64 / info.duration_sec.max(0.1);
+        println!(
+            "120 FPS LIVE BENCHMARK: frames={}, duration={:.2}s, achieved_fps={:.1}, host_bytes={}, av_delta={:.1}ms",
+            info.video_frames, info.duration_sec, achieved_fps, info.nvenc_host_bytes, info.av_end_delta_ms
+        );
+        assert!(info.video_frames >= 220, "expected >=220 frames in 2.5s at 120 FPS, got {}", info.video_frames);
+
+        if let Ok(out) = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "packet=pts_time",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&path)
+            .output()
+            && out.status.success()
+        {
+            let pts: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse::<f64>().ok())
+                .collect();
+            let mut max_jitter_ms = 0.0f64;
+            for w in pts.windows(2) {
+                let dt_ms = (w[1] - w[0]) * 1000.0;
+                let jitter = (dt_ms - 8.333333).abs();
+                if jitter > max_jitter_ms {
+                    max_jitter_ms = jitter;
+                }
+            }
+            println!(
+                "ffprobe 120 FPS packet timing: {} packets, max_frame_jitter={:.3} ms",
+                pts.len(),
+                max_jitter_ms
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

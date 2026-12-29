@@ -1,10 +1,14 @@
 //! Windows.Graphics.Capture (WGC) monitor capture delivering D3D11 textures directly on GPU.
 
-use crossbeam_channel::{Receiver, Sender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+    GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -24,12 +28,21 @@ use crate::d3d11::D3d11Context;
 use crate::error::{CaptureError, Result};
 
 /// A captured GPU frame with its QPC-based SystemRelativeTime (in 100 ns units).
+/// Holds the underlying `Direct3D11CaptureFrame` alive until dropped so DWM never overwrites
+/// `texture` mid-copy during high-refresh (120+ FPS) capture.
 pub struct CapturedFrame {
     pub texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
     /// QPC timestamp in 100-nanosecond units (`Direct3D11CaptureFrame::SystemRelativeTime`).
     pub system_relative_time_hns: i64,
+    _frame: Direct3D11CaptureFrame,
+}
+
+impl Drop for CapturedFrame {
+    fn drop(&mut self) {
+        let _ = self._frame.Close();
+    }
 }
 
 /// Information about a display monitor.
@@ -178,7 +191,8 @@ pub struct WgcCaptureSession {
     frame_pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
-    frame_rx: Receiver<CapturedFrame>,
+    latest_frame: Arc<Mutex<Option<CapturedFrame>>>,
+    notify_rx: Receiver<()>,
     pub width: u32,
     pub height: u32,
 }
@@ -218,11 +232,11 @@ impl WgcCaptureSession {
             ));
         }
 
-        // Free-threaded frame pool does not require a DispatcherQueue on the calling thread.
+        // Free-threaded frame pool with 6 buffers so 120+ FPS capture never stalls waiting on DWM.
         let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            4,
+            6,
             size,
         )?;
 
@@ -230,10 +244,14 @@ impl WgcCaptureSession {
         // Best-effort: disable yellow capture border on Windows 11 21H2+ when supported.
         let _ = session.SetIsBorderRequired(false);
         let _ = session.SetIsCursorCaptureEnabled(true);
+        // Critical for 120+ FPS on Windows 11 22H2/24H2+: disable DWM 60 Hz WGC throttling.
+        let _ = session.SetMinUpdateInterval(TimeSpan { duration: 0 });
 
-        // Bounded channel keeps backpressure tight so WGC surfaces are recycled promptly.
-        let (tx, rx): (Sender<CapturedFrame>, Receiver<CapturedFrame>) =
-            crossbeam_channel::bounded(4);
+        // Latest-frame slot guarantees we NEVER drop the newest frame and always close stale
+        // `Direct3D11CaptureFrame`s promptly while keeping the active frame alive until copied.
+        let latest_frame: Arc<Mutex<Option<CapturedFrame>>> = Arc::new(Mutex::new(None));
+        let latest_for_cb = Arc::clone(&latest_frame);
+        let (notify_tx, notify_rx): (Sender<()>, Receiver<()>) = crossbeam_channel::bounded(1);
 
         let handler = TypedEventHandler::<Direct3D11CaptureFramePool, windows_core::IInspectable>::new(
             move |pool, _| {
@@ -245,26 +263,23 @@ impl WgcCaptureSession {
                         frame.SystemRelativeTime(),
                         frame.ContentSize(),
                     ) && let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>()
+                        && let Ok(texture) = unsafe { access.GetInterface::<ID3D11Texture2D>() }
                     {
-                        // SAFETY: `IDirect3DDxgiInterfaceAccess::GetInterface` returns an AddRef'd
-                        // `ID3D11Texture2D` backed by the capture frame pool.
-                        if let Ok(texture) = unsafe { access.GetInterface::<ID3D11Texture2D>() } {
-                            let captured = CapturedFrame {
-                                texture,
-                                width: content_size.Width.max(0) as u32,
-                                height: content_size.Height.max(0) as u32,
-                                system_relative_time_hns: rel_time.duration,
-                            };
-                            match tx.try_send(captured) {
-                                Ok(()) => {}
-                                Err(TrySendError::Full(_)) => {
-                                    // Drop frame if encoder is saturated so we never stall WGC.
-                                }
-                                Err(TrySendError::Disconnected(_)) => {}
-                            }
+                        let captured = CapturedFrame {
+                            texture,
+                            width: content_size.Width.max(0) as u32,
+                            height: content_size.Height.max(0) as u32,
+                            system_relative_time_hns: rel_time.duration,
+                            _frame: frame,
+                        };
+                        if let Ok(mut slot) = latest_for_cb.lock() {
+                            // Replacing the slot drops any unconsumed stale frame immediately.
+                            *slot = Some(captured);
                         }
+                        let _ = notify_tx.try_send(());
+                    } else {
+                        let _ = frame.Close();
                     }
-                    let _ = frame.Close();
                 }
                 Ok(())
             },
@@ -277,19 +292,33 @@ impl WgcCaptureSession {
             frame_pool,
             session,
             _item: item,
-            frame_rx: rx,
+            latest_frame,
+            notify_rx,
             width,
             height,
         })
     }
 
-    /// Returns a reference to the channel receiving captured GPU frames.
-    pub fn frames(&self) -> &Receiver<CapturedFrame> {
-        &self.frame_rx
+    /// Takes the freshest captured GPU frame if one has arrived since the last call (non-blocking).
+    pub fn try_take_latest(&self) -> Option<CapturedFrame> {
+        let _ = self.notify_rx.try_recv();
+        self.latest_frame.lock().ok().and_then(|mut g| g.take())
+    }
+
+    /// Waits up to `timeout` for a new GPU frame to arrive and returns the freshest one.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<CapturedFrame> {
+        if let Some(f) = self.try_take_latest() {
+            return Some(f);
+        }
+        let _ = self.notify_rx.recv_timeout(timeout);
+        self.try_take_latest()
     }
 
     /// Explicitly stops capture and closes the frame pool.
     pub fn stop(&self) {
+        if let Ok(mut slot) = self.latest_frame.lock() {
+            *slot = None;
+        }
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
     }
