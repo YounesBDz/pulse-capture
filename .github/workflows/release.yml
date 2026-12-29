@@ -65,7 +65,7 @@ jobs:
             if ($cmd) { $makensis = $cmd.Source } else { throw "makensis.exe not found after install" }
           }
 
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.7.0" }
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.7.1" }
           $ver = $tag.TrimStart('v')
           $out = Join-Path $PWD "dist"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -133,7 +133,7 @@ jobs:
 
       - name: Build Linux Debian/Ubuntu Installer (.deb) & Universal AppImage
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.7.0}"
+          TAG="${GITHUB_REF_NAME:-v0.7.1}"
           VER="${TAG#v}"
           PKG="deb-pkg"
           mkdir -p dist "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/share/icons/hicolor/256x256/apps" "$PKG/usr/share/doc/pulse-capture"
