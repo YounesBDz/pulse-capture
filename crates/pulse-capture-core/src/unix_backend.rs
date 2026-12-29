@@ -310,6 +310,7 @@ pub mod engine {
         pub replay_buffered_tenths: AtomicU64,
         pub paused: AtomicBool,
         pub audio_level_permille: AtomicU64,
+        pub audio_meter_available: AtomicBool,
     }
 
     impl Default for LiveCounters {
@@ -324,12 +325,15 @@ pub mod engine {
                 replay_buffered_tenths: AtomicU64::new(0),
                 paused: AtomicBool::new(false),
                 audio_level_permille: AtomicU64::new(0),
+                audio_meter_available: AtomicBool::new(false),
             }
         }
     }
 
     struct ActiveUnixSession {
         child: Child,
+        meter_stop: Arc<AtomicBool>,
+        meter_thread: Option<JoinHandle<()>>,
         output_path: PathBuf,
         started_at: Instant,
         paused_accum: Duration,
@@ -425,15 +429,14 @@ pub mod engine {
             self.counters.fps_tenths.load(Ordering::Relaxed) as f32 / 10.0
         }
 
+        /// Returns true only when real OS audio level metering is active (never synthetic).
+        pub fn audio_meter_available(&self) -> bool {
+            self.counters.audio_meter_available.load(Ordering::Relaxed)
+        }
+
         pub fn audio_level(&self) -> f32 {
-            if self.is_recording() && !self.is_paused() {
-                // Smooth low-overhead synthetic meter activity when ffmpeg audio capture is live.
-                let ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let wave = ((ms as f32 * 0.008).sin().abs() * 0.45 + 0.12).clamp(0.0, 1.0);
-                return wave;
+            if !self.audio_meter_available() || self.is_paused() {
+                return 0.0;
             }
             (self.counters.audio_level_permille.load(Ordering::Relaxed) as f32 / 1000.0)
                 .clamp(0.0, 1.0)
@@ -649,10 +652,29 @@ pub mod engine {
                 .store((clean.fps as u64) * 10, Ordering::Relaxed);
             self.counters.host_bytes.store(0, Ordering::Relaxed);
             self.counters.paused.store(false, Ordering::Relaxed);
+            self.counters
+                .audio_level_permille
+                .store(0, Ordering::Relaxed);
+            self.counters
+                .audio_meter_available
+                .store(false, Ordering::Relaxed);
+
+            let meter_stop = Arc::new(AtomicBool::new(false));
+            let meter_thread = if clean.audio_loopback || clean.audio_mic {
+                spawn_real_unix_audio_meter(
+                    Arc::clone(&self.counters),
+                    Arc::clone(&meter_stop),
+                    clean.audio_loopback,
+                )
+            } else {
+                None
+            };
 
             let path_str = output_path.to_string_lossy().into_owned();
             *guard = Some(ActiveUnixSession {
                 child,
+                meter_stop,
+                meter_thread,
                 output_path,
                 started_at: Instant::now(),
                 paused_accum: Duration::ZERO,
@@ -673,6 +695,14 @@ pub mod engine {
             let Some(mut session) = session_opt else {
                 return Err(CaptureError::Pipeline("No active recording to stop".into()));
             };
+
+            session.meter_stop.store(true, Ordering::Relaxed);
+            if let Some(mh) = session.meter_thread.take() {
+                let _ = mh.join();
+            }
+            self.counters
+                .audio_meter_available
+                .store(false, Ordering::Relaxed);
 
             if self.counters.paused.swap(false, Ordering::Relaxed) {
                 let pid = session.child.id().to_string();
@@ -798,6 +828,91 @@ pub mod engine {
     impl Default for RecordingEngine {
         fn default() -> Self {
             Self::new()
+        }
+    }
+
+    /// Spawns a real PulseAudio/PipeWire PCM level reader (`parec`) on Linux.
+    /// If `parec` is unavailable (or on macOS), leaves `audio_meter_available = false` so the UI
+    /// displays "AUDIO METER UNAVAILABLE" instead of a synthetic wave.
+    fn spawn_real_unix_audio_meter(
+        counters: Arc<LiveCounters>,
+        stop: Arc<AtomicBool>,
+        monitor_output: bool,
+    ) -> Option<JoinHandle<()>> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (counters, stop, monitor_output);
+            None
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            use std::io::Read;
+
+            let mut cmd = Command::new("parec");
+            cmd.args([
+                "--raw",
+                "--format=s16le",
+                "--channels=1",
+                "--rate=8000",
+                "--latency-msec=40",
+            ]);
+            if monitor_output
+                && let Ok(out) = Command::new("pactl").args(["get-default-sink"]).output()
+                && out.status.success()
+            {
+                let sink = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !sink.is_empty() {
+                    cmd.args(["-d", &format!("{sink}.monitor")]);
+                }
+            }
+            let Ok(mut child) = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return None;
+            };
+            let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            };
+            counters
+                .audio_meter_available
+                .store(true, Ordering::Relaxed);
+            thread::Builder::new()
+                .name("pulse-unix-audio-meter".into())
+                .spawn(move || {
+                    let mut buf = [0u8; 640]; // ~40 ms @ 8 kHz s16le mono
+                    while !stop.load(Ordering::Relaxed) {
+                        match stdout.read(&mut buf) {
+                            Ok(n) if n >= 2 => {
+                                let samples = n / 2;
+                                let mut sum_sq = 0.0f32;
+                                for chunk in buf[..samples * 2].chunks_exact(2) {
+                                    let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32
+                                        / i16::MAX as f32;
+                                    sum_sq += s * s;
+                                }
+                                let rms = (sum_sq / samples as f32).sqrt();
+                                let permille =
+                                    ((rms * 3.2).sqrt().clamp(0.0, 1.0) * 1000.0).round() as u64;
+                                counters
+                                    .audio_level_permille
+                                    .store(permille, Ordering::Relaxed);
+                            }
+                            _ => break,
+                        }
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    counters.audio_level_permille.store(0, Ordering::Relaxed);
+                    counters
+                        .audio_meter_available
+                        .store(false, Ordering::Relaxed);
+                })
+                .ok()
         }
     }
 

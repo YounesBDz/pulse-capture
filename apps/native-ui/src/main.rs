@@ -214,16 +214,8 @@ impl PulseNativeApp {
         // so missing/broken GPU drivers or encoders can NEVER block or crash window startup.
         let mut telemetry_collector = TelemetryCollector::new_fast();
         let gpu = telemetry_collector.gpu_status();
-        let telemetry = telemetry_collector.sample(
-            &settings.output_dir,
-            0.0,
-            false,
-            false,
-            false,
-            0.0,
-            0.0,
-            0,
-        );
+        let telemetry =
+            telemetry_collector.sample(&settings.output_dir, 0.0, false, false, false, 0.0, 0.0, 0);
 
         let egui_ctx = cc.egui_ctx.clone();
         let (hotkey_tx, hotkey_rx) = crossbeam_channel::unbounded();
@@ -285,10 +277,10 @@ impl PulseNativeApp {
                 let _ = startup_tx.send(StartupProbeMsg::Sources(sources));
                 probe_ctx.request_repaint();
 
-                let outputs = std::panic::catch_unwind(|| enumerate_audio_devices(false))
-                    .unwrap_or_default();
-                let mics = std::panic::catch_unwind(|| enumerate_audio_devices(true))
-                    .unwrap_or_default();
+                let outputs =
+                    std::panic::catch_unwind(|| enumerate_audio_devices(false)).unwrap_or_default();
+                let mics =
+                    std::panic::catch_unwind(|| enumerate_audio_devices(true)).unwrap_or_default();
                 startup::log_step(&format!(
                     "Background probe: {} audio output(s), {} microphone(s)",
                     outputs.len(),
@@ -297,9 +289,12 @@ impl PulseNativeApp {
                 let _ = startup_tx.send(StartupProbeMsg::Audio { outputs, mics });
                 probe_ctx.request_repaint();
 
-                let clips = std::panic::catch_unwind(|| scan_clips(&probe_settings))
-                    .unwrap_or_default();
-                startup::log_step(&format!("Background probe: {} clip(s) indexed", clips.len()));
+                let clips =
+                    std::panic::catch_unwind(|| scan_clips(&probe_settings)).unwrap_or_default();
+                startup::log_step(&format!(
+                    "Background probe: {} clip(s) indexed",
+                    clips.len()
+                ));
                 let _ = startup_tx.send(StartupProbeMsg::Clips(clips));
                 probe_ctx.request_repaint();
             });
@@ -501,8 +496,11 @@ impl PulseNativeApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let _ = ui.allocate_response(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(195));
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(195),
+                );
             });
 
         egui::Area::new(egui::Id::unique("first_run_modal"))
@@ -530,9 +528,11 @@ impl PulseNativeApp {
                                         .color(p.text),
                                 );
                                 ui.label(
-                                    RichText::new("Quick setup — verify your GPU and output folder.")
-                                        .size(12.5)
-                                        .color(p.muted),
+                                    RichText::new(
+                                        "Quick setup — verify your GPU and output folder.",
+                                    )
+                                    .size(12.5)
+                                    .color(p.muted),
                                 );
                             });
                         });
@@ -582,7 +582,11 @@ impl PulseNativeApp {
                         ui.add_space(14.0);
 
                         // Output folder picker
-                        ui.label(RichText::new("Recordings Output Folder").size(12.5).color(p.muted));
+                        ui.label(
+                            RichText::new("Recordings Output Folder")
+                                .size(12.5)
+                                .color(p.muted),
+                        );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             let te = egui::TextEdit::singleline(&mut self.settings.output_dir)
@@ -658,10 +662,7 @@ impl PulseNativeApp {
     }
 
     fn is_overlay_visible(&self) -> bool {
-        self.overlay_pinned
-            || self
-                .overlay_flash_until
-                .is_some_and(|t| Instant::now() < t)
+        self.overlay_pinned || self.overlay_flash_until.is_some_and(|t| Instant::now() < t)
     }
 
     fn open_preview(&mut self, clip: ClipItem) {
@@ -715,10 +716,16 @@ impl PulseNativeApp {
     fn copy_clip_to_clipboard(&mut self, path: &str, p: Palette) {
         match clipboard::copy_file_to_clipboard(&PathBuf::from(path)) {
             Ok(()) => {
-                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                sound::play_cue(
+                    sound::SoundCue::Screenshot,
+                    self.settings.notification_sounds,
+                );
                 self.push_toast(
                     "Copied to Clipboard",
-                    format!("Press Ctrl+V in Discord or Explorer ({})", file_name_only(path)),
+                    format!(
+                        "Press Ctrl+V in Discord or Explorer ({})",
+                        file_name_only(path)
+                    ),
                     p.success,
                 );
             }
@@ -746,8 +753,8 @@ impl PulseNativeApp {
         let _ = std::thread::Builder::new()
             .name("pulse-discord-compress".into())
             .spawn(move || {
-                let res = compress_mp4_for_discord(&PathBuf::from(&path), 9.2)
-                    .map_err(|e| e.to_string());
+                let res =
+                    compress_mp4_for_discord(&PathBuf::from(&path), 9.2).map_err(|e| e.to_string());
                 let _ = tx.send(res);
                 ctx.request_repaint();
             });
@@ -756,7 +763,10 @@ impl PulseNativeApp {
     fn add_bookmark_now(&mut self, p: Palette) {
         match self.engine.add_bookmark() {
             Ok(t) => {
-                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                sound::play_cue(
+                    sound::SoundCue::Screenshot,
+                    self.settings.notification_sounds,
+                );
                 let ts = format_duration(t);
                 self.flash_overlay_banner(format!("★ Bookmark {ts}"), 2200);
                 self.push_toast(
@@ -800,8 +810,8 @@ impl PulseNativeApp {
             return;
         }
         self.last_wave_tick = Instant::now();
-        let active = (self.telemetry.recording && !self.telemetry.paused)
-            || self.telemetry.replay_active;
+        let active =
+            (self.telemetry.recording && !self.telemetry.paused) || self.telemetry.replay_active;
         if active {
             let lvl = self.engine.audio_level();
             self.audio_wave_bars.copy_within(1..32, 0);
@@ -822,7 +832,11 @@ impl PulseNativeApp {
         }
     }
 
-    fn open_folder_or_toast(&mut self, dir_res: pulse_capture_core::error::Result<PathBuf>, p: Palette) {
+    fn open_folder_or_toast(
+        &mut self,
+        dir_res: pulse_capture_core::error::Result<PathBuf>,
+        p: Palette,
+    ) {
         match dir_res {
             Ok(dir) => {
                 if let Err(e) = open_path_in_os(&dir.to_string_lossy()) {
@@ -894,7 +908,9 @@ impl PulseNativeApp {
         if self.settings.capture_mode == "window" && self.settings.window_hwnd.is_some() {
             return Ok(self.settings.clone());
         }
-        Err("Desktop Capture is OFF — focus a game window, pick Window mode, or enable Desktop Capture")
+        Err(
+            "Desktop Capture is OFF — focus a game window, pick Window mode, or enable Desktop Capture",
+        )
     }
 
     fn sync_etw_monitor(&mut self) {
@@ -912,17 +928,14 @@ impl PulseNativeApp {
             match self.engine.stop_recording() {
                 Ok(info) => {
                     self.refresh_clips();
-                    sound::play_cue(sound::SoundCue::RecordStop, self.settings.notification_sounds);
-                    self.flash_overlay_banner(
-                        format!("✓ Saved ({:.1}s)", info.duration_sec),
-                        3000,
+                    sound::play_cue(
+                        sound::SoundCue::RecordStop,
+                        self.settings.notification_sounds,
                     );
+                    self.flash_overlay_banner(format!("✓ Saved ({:.1}s)", info.duration_sec), 3000);
                     self.push_toast(
                         "Recording saved",
-                        format!(
-                            "{:.1}s • {} frames",
-                            info.duration_sec, info.video_frames
-                        ),
+                        format!("{:.1}s • {} frames", info.duration_sec, info.video_frames),
                         p.success,
                     );
                 }
@@ -938,7 +951,10 @@ impl PulseNativeApp {
             };
             match self.engine.start_recording(&eff) {
                 Ok(_) => {
-                    sound::play_cue(sound::SoundCue::RecordStart, self.settings.notification_sounds);
+                    sound::play_cue(
+                        sound::SoundCue::RecordStart,
+                        self.settings.notification_sounds,
+                    );
                     self.flash_overlay(4000);
                     let detail = if self.settings.desktop_capture_enabled {
                         "Hardware capture active".into()
@@ -975,7 +991,10 @@ impl PulseNativeApp {
                     self.flash_overlay(2500);
                     self.push_toast(
                         "Instant Replay armed",
-                        format!("Rolling {}s RAM buffer active", self.settings.replay_seconds),
+                        format!(
+                            "Rolling {}s RAM buffer active",
+                            self.settings.replay_seconds
+                        ),
                         p.accent,
                     );
                 }
@@ -986,7 +1005,10 @@ impl PulseNativeApp {
         match self.engine.save_replay(&self.settings) {
             Ok(info) => {
                 self.refresh_clips();
-                sound::play_cue(sound::SoundCue::ReplaySaved, self.settings.notification_sounds);
+                sound::play_cue(
+                    sound::SoundCue::ReplaySaved,
+                    self.settings.notification_sounds,
+                );
                 self.flash_overlay_banner(
                     format!("✓ Replay Saved ({:.0}s)", info.duration_sec),
                     3200,
@@ -1016,7 +1038,10 @@ impl PulseNativeApp {
         match self.engine.take_screenshot(&eff) {
             Ok(path) => {
                 self.refresh_clips();
-                sound::play_cue(sound::SoundCue::Screenshot, self.settings.notification_sounds);
+                sound::play_cue(
+                    sound::SoundCue::Screenshot,
+                    self.settings.notification_sounds,
+                );
                 self.flash_overlay_banner("✓ Screenshot Saved", 2200);
                 self.push_toast("Screenshot saved", file_name_only(&path), p.success);
             }
@@ -1169,146 +1194,156 @@ impl PulseNativeApp {
             self.overlay_banner = None;
         }
 
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("pulse_overlay"), builder, |ov_ctx, _| {
-            apply_visuals(ov_ctx, true);
-            if do_reposition {
-                ov_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-                if let Some(pos) = target_pos {
-                    ov_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+        ctx.show_viewport_immediate(
+            ViewportId::from_hash_of("pulse_overlay"),
+            builder,
+            |ov_ctx, _| {
+                apply_visuals(ov_ctx, true);
+                if do_reposition {
+                    ov_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                    if let Some(pos) = target_pos {
+                        ov_ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+                    }
                 }
-            }
-            ov_ctx.request_repaint_after(Duration::from_millis(200));
+                ov_ctx.request_repaint_after(Duration::from_millis(200));
 
-            egui::CentralPanel::default()
-                .frame(
-                    Frame::new()
-                        .fill(DARK.bg)
-                        .stroke(Stroke::new(1.5, DARK.primary))
-                        .inner_margin(Margin::symmetric(10, 8)),
-                )
-                .show(ov_ctx, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        let dot_col = if is_rec && !is_paused {
-                            DARK.recording
-                        } else if is_paused {
-                            DARK.warning
-                        } else {
-                            DARK.success
-                        };
+                egui::CentralPanel::default()
+                    .frame(
+                        Frame::new()
+                            .fill(DARK.bg)
+                            .stroke(Stroke::new(1.5, DARK.primary))
+                            .inner_margin(Margin::symmetric(10, 8)),
+                    )
+                    .show(ov_ctx, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            let dot_col = if is_rec && !is_paused {
+                                DARK.recording
+                            } else if is_paused {
+                                DARK.warning
+                            } else {
+                                DARK.success
+                            };
 
-                        // Drag handle (drag anywhere on the grip or status label to move overlay)
-                        let grip_resp = ui
-                            .add(
+                            // Drag handle (drag anywhere on the grip or status label to move overlay)
+                            let grip_resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("⋮⋮").size(14.0).color(DARK.muted),
+                                    )
+                                    .sense(egui::Sense::drag()),
+                                )
+                                .on_hover_text("Drag to move overlay");
+                            if grip_resp.drag_started() {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
+
+                            let ov_time = ui.input(|i| i.time);
+                            let ov_pulse = ((ov_time * 4.2).sin() * 0.5 + 0.5) as f32;
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            if is_rec {
+                                ui.painter().circle_filled(
+                                    dot_rect.center(),
+                                    4.5 + ov_pulse * 3.0,
+                                    with_alpha(dot_col, (35.0 + ov_pulse * 70.0) as u8),
+                                );
+                            }
+                            ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
+                            let status_text = if let Some(ref b) = banner_text {
+                                b.clone()
+                            } else if is_rec {
+                                format_duration(elapsed)
+                            } else if is_replay {
+                                "REPLAY".into()
+                            } else {
+                                "READY".into()
+                            };
+                            let status_color = if banner_text.is_some() {
+                                DARK.success
+                            } else {
+                                DARK.text
+                            };
+                            let status_resp = ui.add(
                                 egui::Label::new(
-                                    RichText::new("⋮⋮").size(14.0).color(DARK.muted),
+                                    RichText::new(status_text)
+                                        .font(sora_font(13.5))
+                                        .color(status_color),
                                 )
                                 .sense(egui::Sense::drag()),
-                            )
-                            .on_hover_text("Drag to move overlay");
-                        if grip_resp.drag_started() {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-                        }
-
-                        let ov_time = ui.input(|i| i.time);
-                        let ov_pulse = ((ov_time * 4.2).sin() * 0.5 + 0.5) as f32;
-                        let (dot_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                        if is_rec {
-                            ui.painter().circle_filled(
-                                dot_rect.center(),
-                                4.5 + ov_pulse * 3.0,
-                                with_alpha(dot_col, (35.0 + ov_pulse * 70.0) as u8),
                             );
-                        }
-                        ui.painter().circle_filled(dot_rect.center(), 4.2, dot_col);
-                        let status_text = if let Some(ref b) = banner_text {
-                            b.clone()
-                        } else if is_rec {
-                            format_duration(elapsed)
-                        } else if is_replay {
-                            "REPLAY".into()
-                        } else {
-                            "READY".into()
-                        };
-                        let status_color = if banner_text.is_some() {
-                            DARK.success
-                        } else {
-                            DARK.text
-                        };
-                        let status_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(status_text)
-                                    .font(sora_font(13.5))
-                                    .color(status_color),
-                            )
-                            .sense(egui::Sense::drag()),
-                        );
-                        if status_resp.drag_started() {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-                        }
+                            if status_resp.drag_started() {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
 
-                        if !compact && banner_text.is_none() {
-                            let sub = if is_paused {
-                                "PAUSED".into()
-                            } else if show_fps {
-                                if let Some(gfps) = etw_game_fps {
-                                    format!("{:.0} GAME FPS", gfps)
-                                } else if is_rec || is_replay {
-                                    format!("{:.0} FPS", live_fps)
+                            if !compact && banner_text.is_none() {
+                                let sub = if is_paused {
+                                    "PAUSED".into()
+                                } else if show_fps {
+                                    if let Some(gfps) = etw_game_fps {
+                                        format!("{:.0} GAME FPS", gfps)
+                                    } else if is_rec || is_replay {
+                                        format!("{:.0} FPS", live_fps)
+                                    } else if !desktop_capture_on {
+                                        "GAME ONLY".into()
+                                    } else {
+                                        "READY".into()
+                                    }
                                 } else if !desktop_capture_on {
                                     "GAME ONLY".into()
                                 } else {
                                     "READY".into()
-                                }
-                            } else if !desktop_capture_on {
-                                "GAME ONLY".into()
-                            } else {
-                                "READY".into()
-                            };
-                            let sub_resp = ui.add(
-                                egui::Label::new(RichText::new(sub).size(11.5).color(DARK.muted))
+                                };
+                                let sub_resp = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(sub).size(11.5).color(DARK.muted),
+                                    )
                                     .sense(egui::Sense::drag()),
-                            );
-                            if sub_resp.drag_started() {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                                );
+                                if sub_resp.drag_started() {
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                                }
                             }
-                        }
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("✕").on_hover_text("Hide overlay").clicked() {
-                                req_close = true;
-                            }
-                            if ui
-                                .small_button(if compact { "⤢" } else { "⤡" })
-                                .on_hover_text(if compact { "Expand" } else { "Shrink" })
-                                .clicked()
-                            {
-                                req_toggle_compact = true;
-                            }
-                            if !compact {
-                                let lbl = if is_rec { "■ Stop" } else { "● Rec" };
-                                if ui
-                                    .small_button(RichText::new(lbl).color(if is_rec {
-                                        DARK.recording
-                                    } else {
-                                        DARK.accent
-                                    }))
-                                    .clicked()
-                                {
-                                    req_toggle_rec = true;
-                                }
-                                if is_rec
-                                    && ui
-                                        .small_button(if is_paused { "▶" } else { "⏸" })
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("✕").on_hover_text("Hide overlay").clicked()
+                                    {
+                                        req_close = true;
+                                    }
+                                    if ui
+                                        .small_button(if compact { "⤢" } else { "⤡" })
+                                        .on_hover_text(if compact { "Expand" } else { "Shrink" })
                                         .clicked()
-                                {
-                                    req_toggle_pause = true;
-                                }
-                            }
+                                    {
+                                        req_toggle_compact = true;
+                                    }
+                                    if !compact {
+                                        let lbl = if is_rec { "■ Stop" } else { "● Rec" };
+                                        if ui
+                                            .small_button(RichText::new(lbl).color(if is_rec {
+                                                DARK.recording
+                                            } else {
+                                                DARK.accent
+                                            }))
+                                            .clicked()
+                                        {
+                                            req_toggle_rec = true;
+                                        }
+                                        if is_rec
+                                            && ui
+                                                .small_button(if is_paused { "▶" } else { "⏸" })
+                                                .clicked()
+                                        {
+                                            req_toggle_pause = true;
+                                        }
+                                    }
+                                },
+                            );
                         });
                     });
-                });
-        });
+            },
+        );
 
         if req_close {
             self.overlay_pinned = false;
@@ -1402,9 +1437,7 @@ impl eframe::App for PulseNativeApp {
         }
 
         // Close-to-tray: intercept window close button (X) when System Tray is active (Windows)
-        if ctx.input(|i| i.viewport().close_requested())
-            && self._tray.is_some()
-            && !self.allow_exit
+        if ctx.input(|i| i.viewport().close_requested()) && self._tray.is_some() && !self.allow_exit
         {
             self.is_hidden_to_tray = true;
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1428,7 +1461,10 @@ impl eframe::App for PulseNativeApp {
                         .map(|m| format_bytes(m.len()))
                         .unwrap_or_default();
                     let copied = clipboard::copy_file_to_clipboard(&out_path).is_ok();
-                    sound::play_cue(sound::SoundCue::ReplaySaved, self.settings.notification_sounds);
+                    sound::play_cue(
+                        sound::SoundCue::ReplaySaved,
+                        self.settings.notification_sounds,
+                    );
                     self.push_toast(
                         if copied {
                             "Discord <10 MB Ready — Copied!"
@@ -1439,7 +1475,11 @@ impl eframe::App for PulseNativeApp {
                             "{} ({}){}",
                             file_name_only(&out_path.to_string_lossy()),
                             size_str,
-                            if copied { " • Press Ctrl+V in Discord" } else { "" }
+                            if copied {
+                                " • Press Ctrl+V in Discord"
+                            } else {
+                                ""
+                            }
                         ),
                         p.success,
                     );
@@ -1513,7 +1553,11 @@ impl eframe::App for PulseNativeApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(RichText::new("Pulse").font(sora_font(16.0)).color(p.text));
-                            ui.label(RichText::new("Capture").font(sora_font(16.0)).color(p.accent));
+                            ui.label(
+                                RichText::new("Capture")
+                                    .font(sora_font(16.0))
+                                    .color(p.accent),
+                            );
                         });
                         ui.label(
                             RichText::new("GAME RECORDER")
@@ -1566,7 +1610,8 @@ impl eframe::App for PulseNativeApp {
                             Pos2::new(row_rect.left() + 2.0, row_rect.top() + 8.0),
                             Pos2::new(row_rect.left() + 5.0, row_rect.bottom() - 8.0),
                         );
-                        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent);
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(2), p.accent);
                     }
                     let icon_rect = egui::Rect::from_center_size(
                         Pos2::new(row_rect.left() + 22.0, row_rect.center().y),
@@ -1743,11 +1788,7 @@ impl eframe::App for PulseNativeApp {
                             p,
                             "Switch between Dark Graphite and Light studio theme",
                         ) {
-                            self.settings.theme = if dark {
-                                "light".into()
-                            } else {
-                                "dark".into()
-                            };
+                            self.settings.theme = if dark { "light".into() } else { "dark".into() };
                             self.save_settings();
                         }
                     },
@@ -1779,8 +1820,11 @@ impl eframe::App for PulseNativeApp {
                 .order(egui::Order::Foreground)
                 .show(&ctx, |ui| {
                     let bg_resp = ui.allocate_response(screen.size(), egui::Sense::click());
-                    ui.painter()
-                        .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(190));
+                    ui.painter().rect_filled(
+                        screen,
+                        CornerRadius::ZERO,
+                        Color32::from_black_alpha(190),
+                    );
                     if bg_resp.clicked() {
                         close_modal = true;
                     }
@@ -2122,20 +2166,15 @@ impl eframe::App for PulseNativeApp {
                                 );
                                 if !toast.detail.is_empty() {
                                     ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(&toast.detail).size(12.0).color(p.text),
-                                    );
+                                    ui.label(RichText::new(&toast.detail).size(12.0).color(p.text));
                                 }
                                 ui.add_space(6.0);
                                 let (bar_rect, _) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width().max(180.0), 3.0),
                                     egui::Sense::hover(),
                                 );
-                                ui.painter().rect_filled(
-                                    bar_rect,
-                                    CornerRadius::same(2),
-                                    p.raised,
-                                );
+                                ui.painter()
+                                    .rect_filled(bar_rect, CornerRadius::same(2), p.raised);
                                 let fill_r = egui::Rect::from_min_size(
                                     bar_rect.min,
                                     Vec2::new(bar_rect.width() * frac, bar_rect.height()),
@@ -2266,7 +2305,11 @@ impl PulseNativeApp {
                             {
                                 self.flash_overlay(3000);
                                 self.push_toast(
-                                    if paused { "Recording Paused" } else { "Recording Resumed" },
+                                    if paused {
+                                        "Recording Paused"
+                                    } else {
+                                        "Recording Resumed"
+                                    },
                                     format_duration(self.telemetry.elapsed_sec),
                                     p.warning,
                                 );
@@ -2397,12 +2440,13 @@ impl PulseNativeApp {
 
             ui.add_space(16.0);
 
-            // Live Real-Time WASAPI Audio Waveform Meter (32 GPU-painted bars, zero allocations)
+            // Live Real-Time Audio Waveform Meter (32 GPU-painted bars, zero allocations)
             paint_audio_waveform(
                 ui,
                 &self.audio_wave_bars,
                 rec_state,
                 self.telemetry.replay_active,
+                self.engine.audio_meter_available(),
                 time,
                 p,
             );
@@ -2464,7 +2508,11 @@ impl PulseNativeApp {
                                     m.height
                                 );
                                 if ui
-                                    .selectable_value(&mut self.settings.monitor_index, m.index, txt)
+                                    .selectable_value(
+                                        &mut self.settings.monitor_index,
+                                        m.index,
+                                        txt,
+                                    )
                                     .clicked()
                                 {
                                     saved = true;
@@ -2668,9 +2716,13 @@ impl PulseNativeApp {
                                 }
                             } else {
                                 let btn = egui::Button::new(
-                                    RichText::new(if clip.kind == "video" { "VIDEO" } else { "IMAGE" })
-                                        .size(13.0)
-                                        .color(p.muted),
+                                    RichText::new(if clip.kind == "video" {
+                                        "VIDEO"
+                                    } else {
+                                        "IMAGE"
+                                    })
+                                    .size(13.0)
+                                    .color(p.muted),
                                 )
                                 .min_size(Vec2::new(ui.available_width(), thumb_h))
                                 .fill(p.raised)
@@ -2742,10 +2794,7 @@ impl PulseNativeApp {
             }
             ui.add_space(6.0);
             if !game_folders.is_empty() {
-                let sel_label = self
-                    .gallery_game_filter
-                    .as_deref()
-                    .unwrap_or("All Games");
+                let sel_label = self.gallery_game_filter.as_deref().unwrap_or("All Games");
                 egui::ComboBox::from_id_salt("gallery_game_filter")
                     .width(145.0)
                     .selected_text(sel_label)
@@ -2864,9 +2913,13 @@ impl PulseNativeApp {
                             }
                         } else {
                             let btn = egui::Button::new(
-                                RichText::new(if clip.kind == "video" { "VIDEO" } else { "IMAGE" })
-                                    .size(13.0)
-                                    .color(p.muted),
+                                RichText::new(if clip.kind == "video" {
+                                    "VIDEO"
+                                } else {
+                                    "IMAGE"
+                                })
+                                .size(13.0)
+                                .color(p.muted),
                             )
                             .min_size(Vec2::new(ui.available_width(), thumb_h))
                             .fill(p.raised)
@@ -2885,7 +2938,8 @@ impl PulseNativeApp {
                                         .desired_width(140.0),
                                 );
                                 if ui.small_button("Save").clicked() {
-                                    commit_rename = Some((clip.path.clone(), self.rename_buf.clone()));
+                                    commit_rename =
+                                        Some((clip.path.clone(), self.rename_buf.clone()));
                                 }
                                 if ui.small_button("✕").clicked() {
                                     self.renaming_path = None;
@@ -2954,24 +3008,28 @@ impl PulseNativeApp {
                                 && ui
                                     .add_enabled(
                                         !self.discord_export_running,
-                                        egui::Button::new(
-                                            RichText::new("<10MB").color(p.success),
-                                        )
-                                        .small(),
+                                        egui::Button::new(RichText::new("<10MB").color(p.success))
+                                            .small(),
                                     )
                                     .on_hover_text("Compress under 10 MB for Discord & auto-copy")
                                     .clicked()
                             {
                                 discord_target = Some(clip.path.clone());
                             }
-                            if ui.small_button("Ext").on_hover_text("Open in Windows").clicked() {
+                            if ui
+                                .small_button("Ext")
+                                .on_hover_text("Open in Windows")
+                                .clicked()
+                            {
                                 open_with_explorer(&clip.path);
                             }
                             let confirming =
                                 self.confirm_delete_path.as_deref() == Some(clip.path.as_str());
                             if confirming {
                                 if ui
-                                    .small_button(RichText::new("Confirm?").strong().color(p.recording))
+                                    .small_button(
+                                        RichText::new("Confirm?").strong().color(p.recording),
+                                    )
                                     .clicked()
                                 {
                                     delete_target = Some(clip.path.clone());
@@ -3023,8 +3081,7 @@ impl PulseNativeApp {
                         .iter()
                         .position(|f| f.eq_ignore_ascii_case(&old_p))
                     {
-                        self.settings.favorite_clips[pos] =
-                            new_path.to_string_lossy().into_owned();
+                        self.settings.favorite_clips[pos] = new_path.to_string_lossy().into_owned();
                         self.save_settings();
                     }
                     self.renaming_path = None;
@@ -3035,11 +3092,7 @@ impl PulseNativeApp {
             }
         }
         if let Some(del_p) = delete_target {
-            if self
-                .preview_clip
-                .as_ref()
-                .is_some_and(|c| c.path == del_p)
-            {
+            if self.preview_clip.as_ref().is_some_and(|c| c.path == del_p) {
                 self.close_preview();
             }
             match gallery::delete_clip(&PathBuf::from(&del_p)) {
@@ -4095,13 +4148,12 @@ fn build_wgpu_options(
     setup.device_descriptor = Arc::new(|adapter| {
         let info = adapter.get_info();
         let adapter_limits = adapter.limits();
-        let base_limits = if info.backend == wgpu::Backend::Gl
-            || info.device_type == wgpu::DeviceType::Cpu
-        {
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone())
-        } else {
-            wgpu::Limits::downlevel_defaults().using_resolution(adapter_limits.clone())
-        };
+        let base_limits =
+            if info.backend == wgpu::Backend::Gl || info.device_type == wgpu::DeviceType::Cpu {
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone())
+            } else {
+                wgpu::Limits::downlevel_defaults().using_resolution(adapter_limits.clone())
+            };
         wgpu::DeviceDescriptor {
             label: Some("pulse-capture egui wgpu device"),
             required_limits: wgpu::Limits {
@@ -4142,15 +4194,12 @@ fn build_wgpu_options(
             wgpu::DeviceType::Cpu => 4,
         });
 
-        compatible
-            .first()
-            .map(|a| (*a).clone())
-            .ok_or_else(|| {
-                format!(
-                    "No compatible hardware {backend_name} adapter found ({} total enumerated)",
-                    adapters.len()
-                )
-            })
+        compatible.first().map(|a| (*a).clone()).ok_or_else(|| {
+            format!(
+                "No compatible hardware {backend_name} adapter found ({} total enumerated)",
+                adapters.len()
+            )
+        })
     }));
 
     WgpuConfiguration {
@@ -4280,8 +4329,7 @@ fn main() -> eframe::Result<()> {
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .try_init();
 
@@ -4366,7 +4414,10 @@ mod startup_tests {
             (vec!["--renderer=vulkan"], Some(RendererBackend::Vulkan)),
             (vec!["--renderer", "opengl"], Some(RendererBackend::OpenGl)),
             (vec!["--renderer=glow"], Some(RendererBackend::OpenGl)),
-            (vec!["--renderer", "software"], Some(RendererBackend::Software)),
+            (
+                vec!["--renderer", "software"],
+                Some(RendererBackend::Software),
+            ),
             (vec!["--dx12"], Some(RendererBackend::Dx12)),
             (vec!["--vulkan"], Some(RendererBackend::Vulkan)),
             (vec!["--opengl"], Some(RendererBackend::OpenGl)),

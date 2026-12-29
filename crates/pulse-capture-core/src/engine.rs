@@ -399,6 +399,11 @@ impl RecordingEngine {
     }
 
     /// Returns the latest live WASAPI audio level in `0.0..=1.0`.
+    /// Returns true on Windows where real WASAPI PCM RMS audio metering is active.
+    pub fn audio_meter_available(&self) -> bool {
+        true
+    }
+
     pub fn audio_level(&self) -> f32 {
         (self.counters.audio_level_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
     }

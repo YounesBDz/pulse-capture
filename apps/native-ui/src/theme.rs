@@ -131,7 +131,11 @@ pub fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
 
 pub fn apply_visuals(ctx: &egui::Context, dark: bool) -> Palette {
     let p = if dark { DARK } else { LIGHT };
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.panel_fill = p.bg;
     v.window_fill = p.surface;
     v.extreme_bg_color = p.recessed;
@@ -382,11 +386,9 @@ pub fn studio_button(
     p: Palette,
     tooltip: &str,
 ) -> egui::Response {
-    let text_galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::proportional(13.0),
-        p.text,
-    );
+    let text_galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), p.text);
     let desired_w = (text_galley.size().x + 48.0).max(min_width);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(desired_w, height), Sense::click());
 
@@ -440,7 +442,10 @@ pub fn studio_button(
                 Pos2::new(draw_rect.left() + 10.0, draw_rect.top() + 1.0),
                 Pos2::new(draw_rect.right() - 10.0, draw_rect.top() + 1.0),
             ],
-            Stroke::new(1.0, Color32::from_white_alpha((16.0 + hover_t * 14.0) as u8)),
+            Stroke::new(
+                1.0,
+                Color32::from_white_alpha((16.0 + hover_t * 14.0) as u8),
+            ),
         );
     }
 
@@ -491,7 +496,10 @@ pub fn studio_icon_chip(
     p: Palette,
     tooltip: &str,
 ) -> bool {
-    studio_button(ui, id_salt, icon, label, accent, active, 0.0, 32.0, p, tooltip).clicked()
+    studio_button(
+        ui, id_salt, icon, label, accent, active, 0.0, 32.0, p, tooltip,
+    )
+    .clicked()
 }
 
 /// Animated status pill with pulsing core dot and soft halo (Red = Recording, Amber = Paused,
@@ -517,11 +525,9 @@ pub fn paint_live_status_badge(
         RecordVisualState::Idle => 0.35,
     };
 
-    let text_galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        sora_font(12.0),
-        col,
-    );
+    let text_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), sora_font(12.0), col);
     let desired = Vec2::new(text_galley.size().x + 34.0, 28.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter();
@@ -557,6 +563,7 @@ pub fn paint_audio_waveform(
     bars: &[f32; 32],
     state: RecordVisualState,
     replay_active: bool,
+    meter_available: bool,
     time: f64,
     p: Palette,
 ) {
@@ -594,41 +601,52 @@ pub fn paint_audio_waveform(
     for (i, &lvl) in bars.iter().enumerate() {
         let x = rect.left() + pad_x + (i as f32 + 0.5) * step;
 
-        // Subtle organic studio shimmer so even quiet signals feel alive
-        let phase = (time * 3.0 + i as f64 * 0.35).sin() as f32 * 0.5 + 0.5;
-        let amp = match state {
-            RecordVisualState::Recording => {
-                if lvl > 0.015 {
-                    (lvl * (0.85 + 0.15 * phase)).clamp(0.08, 1.0)
-                } else {
-                    0.08 + 0.05 * phase
+        let amp = if !meter_available {
+            0.0
+        } else {
+            let phase = (time * 3.0 + i as f64 * 0.35).sin() as f32 * 0.5 + 0.5;
+            match state {
+                RecordVisualState::Recording => {
+                    if lvl > 0.015 {
+                        (lvl * (0.85 + 0.15 * phase)).clamp(0.08, 1.0)
+                    } else {
+                        0.08 + 0.05 * phase
+                    }
                 }
-            }
-            RecordVisualState::Paused => 0.10 + 0.04 * phase,
-            RecordVisualState::Idle if replay_active => {
-                if lvl > 0.015 {
-                    (lvl * 0.85).clamp(0.07, 1.0)
-                } else {
-                    0.07 + 0.04 * phase
+                RecordVisualState::Paused => 0.10 + 0.04 * phase,
+                RecordVisualState::Idle if replay_active => {
+                    if lvl > 0.015 {
+                        (lvl * 0.85).clamp(0.07, 1.0)
+                    } else {
+                        0.07 + 0.04 * phase
+                    }
                 }
+                RecordVisualState::Idle => 0.06 + 0.03 * phase,
             }
-            RecordVisualState::Idle => 0.06 + 0.03 * phase,
         };
 
-        let half_h = (amp * max_half_h).max(2.5);
-        let bar_col = match state {
-            RecordVisualState::Recording => {
-                if amp > 0.72 {
-                    p.recording
-                } else if amp > 0.42 {
-                    lerp_color(p.accent, p.recording, (amp - 0.42) / 0.30)
-                } else {
-                    p.accent
+        let half_h = if !meter_available {
+            1.5
+        } else {
+            (amp * max_half_h).max(2.5)
+        };
+        let bar_col = if !meter_available {
+            with_alpha(p.muted, 65)
+        } else {
+            match state {
+                RecordVisualState::Recording => {
+                    if amp > 0.72 {
+                        p.recording
+                    } else if amp > 0.42 {
+                        lerp_color(p.accent, p.recording, (amp - 0.42) / 0.30)
+                    } else {
+                        p.accent
+                    }
                 }
+                RecordVisualState::Paused => with_alpha(p.warning, 175),
+                RecordVisualState::Idle if replay_active => with_alpha(p.accent, 195),
+                RecordVisualState::Idle => with_alpha(p.muted, 90),
             }
-            RecordVisualState::Paused => with_alpha(p.warning, 175),
-            RecordVisualState::Idle if replay_active => with_alpha(p.accent, 195),
-            RecordVisualState::Idle => with_alpha(p.muted, 90),
         };
 
         let bar_rect = Rect::from_center_size(Pos2::new(x, mid_y), Vec2::new(bar_w, half_h * 2.0));
@@ -636,11 +654,15 @@ pub fn paint_audio_waveform(
     }
 
     // Small unobtrusive corner tag inside the waveform well
-    let tag = match state {
-        RecordVisualState::Recording => "LIVE AUDIO",
-        RecordVisualState::Paused => "AUDIO PAUSED",
-        RecordVisualState::Idle if replay_active => "REPLAY AUDIO",
-        RecordVisualState::Idle => "AUDIO MONITOR",
+    let tag = if !meter_available {
+        "AUDIO METER UNAVAILABLE"
+    } else {
+        match state {
+            RecordVisualState::Recording => "LIVE AUDIO",
+            RecordVisualState::Paused => "AUDIO PAUSED",
+            RecordVisualState::Idle if replay_active => "REPLAY AUDIO",
+            RecordVisualState::Idle => "AUDIO MONITOR",
+        }
     };
     painter.text(
         Pos2::new(rect.right() - 10.0, rect.top() + 9.0),
@@ -693,7 +715,10 @@ pub fn primary_action_button(
             let b = ((0xFF as f32 * (1.0 - t) + 0xEE as f32 * t) * boost).min(255.0) as u8;
             let seg = Rect::from_min_max(
                 Pos2::new(draw_rect.left() + i as f32 * w, draw_rect.top()),
-                Pos2::new(draw_rect.left() + (i + 1) as f32 * w + 0.6, draw_rect.bottom()),
+                Pos2::new(
+                    draw_rect.left() + (i + 1) as f32 * w + 0.6,
+                    draw_rect.bottom(),
+                ),
             );
             let cr = CornerRadius {
                 nw: if i == 0 { 12 } else { 0 },
