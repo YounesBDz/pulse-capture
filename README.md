@@ -71,7 +71,7 @@
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
 
-> Numbers above come from the native Windows x64 Rust release build on an RTX 4050 laptop (`host_bytes = 0`, `12.5 ms` Pause/Resume A/V delta, live 120 Hz moving-source benchmark: `299/299` unique frames = `118.7 unique/s`, `0` duplicated, `0.001 ms` packet jitter, `26.2 ms` A/V delta; `21/21` automated unit tests passing). Competitor numbers are typical observed ranges and vary with plugins, scenes, and replay buffer length. Windows requires zero external binaries; Linux uses system `gst-launch-1.0`/PipeWire (Wayland) or `ffmpeg` (X11/playback).
+> Numbers above come from the native Windows x64 Rust release build on an RTX 4050 laptop (`host_bytes = 0`, `12.5 ms` Pause/Resume A/V delta, live 120 Hz moving-source benchmark with NVENC `Tuning::HighQuality`: `298/299` unique frames = `118.7 unique/s`, `1` duplicated, `0.001 ms` packet jitter, `25.9 ms` A/V delta; `21/21` automated unit tests passing). Competitor numbers are typical observed ranges and vary with plugins, scenes, and replay buffer length. Windows requires zero external binaries; Linux uses system `gst-launch-1.0`/PipeWire (Wayland) or `ffmpeg` (X11/playback).
 
 ---
 
@@ -131,7 +131,7 @@ All installers are built on GitHub Actions with [`actions/attest-build-provenanc
 
 ## What is new in v0.7.0
 
-- **Smooth 120 FPS capture pipeline (Windows)**: Sets WGC `MinUpdateInterval` to `1 ms` (logging errors if unsupported), copies each WGC frame into an owned GPU texture ring, paces frames by `system_relative_time_hns` with a 2-frame jitter buffer and exact CFR 90 kHz timestamps, moves MP4/fMP4 disk writes to an async writer thread, boosts GPU/thread priority, and tracks real `unique`, `duplicated`, and `dropped` frame counters in logs.
+- **Smooth 120 FPS capture & playback pipeline (Windows)**: Sets WGC `MinUpdateInterval` to `1 ms` (logging errors if unsupported), copies each WGC frame into an owned GPU texture ring, paces frames by `system_relative_time_hns` with a 2-frame jitter buffer and exact CFR 90 kHz timestamps, encodes locally with NVENC `Tuning::HighQuality` (`P3/P4`), moves MP4/fMP4 disk writes to an async writer thread, boosts GPU/thread priority, unlocks the built-in preview player to 120 FPS with 1 ms timer pacing, and logs real `unique`, `duplicated`, and `dropped` frame counters.
 - **1-click Discord `< 10 MB` exporter and clipboard file copy (Windows)**: Compresses any clip natively via Windows Media Foundation to fit under Discord's 10 MB cap (zero `ffmpeg` needed) and copies the file to the Windows clipboard (`CF_HDROP`) so you can press `Ctrl+V` straight into Discord, Telegram, or Explorer.
 - **Per-game folders, readable dates, Favorites, and Storage Auto-Cap**: Recordings save as `<GameName>/<GameName>_YYYY-MM-DD_HH-MM-SS_mmm.mp4`, with a Game Filter and `★ Favorite` lock in Gallery. Set a max folder size in *Settings -> Storage* to auto-delete oldest unstarred clips while keeping favorites safe.
 - **Highlight bookmarks (`Alt+M`) on the player timeline (Windows)**: Press `Alt+M` mid-game to drop a highlight marker during recording or Instant Replay (saved to `<clip>.markers.json`). Markers appear as clickable pins on the player scrub bar with a **±10s** trim shortcut.
