@@ -1,5 +1,6 @@
 //! Thread-safe RecordingEngine driving live WGC + NVENC + WASAPI/AAC capture and screenshots.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,7 @@ use crate::audio::aac::{AAC_BITRATE_BPS, MfAacEncoder};
 use crate::audio::wasapi::{
     TARGET_CHANNELS, TARGET_SAMPLE_RATE, WasapiCapture, WasapiSource, find_voice_chat_pid,
 };
-use crate::capture::WgcCaptureSession;
+use crate::capture::{CapturedFrame, WgcCaptureSession};
 use crate::clock::MasterClock;
 use crate::d3d11::{D3d11Context, GpuTextureScaler, resolve_target_dimensions};
 use crate::encoder::{UniversalVideoEncoder, VideoCodec, VideoEncoderConfig};
@@ -146,6 +147,54 @@ fn exact_cfr_pts_90k(frame_idx: u64, fps: u32) -> u64 {
 #[inline]
 fn exact_frame_due_hns(frame_idx: u64, fps: u32) -> i64 {
     ((frame_idx as i128 * 10_000_000i128) / (fps.max(1) as i128)) as i64
+}
+
+/// Selects the best buffered WGC frame for `target_wgc_hns` using `system_relative_time_hns`
+/// from our 2–3 frame jitter buffer.
+///
+/// Returns `(consumed_unique, skipped_older_frames)`.
+fn select_frame_by_wgc_timestamp(
+    queue: &mut VecDeque<CapturedFrame>,
+    last_frame: &mut CapturedFrame,
+    target_wgc_hns: i64,
+    frame_interval_hns: i64,
+) -> (bool, u64) {
+    let mut skipped = 0u64;
+    // Cap queue depth to 3 frames so latency stays bounded at <= 3 frames (~25 ms at 120 FPS).
+    while queue.len() > 3 {
+        let _ = queue.pop_front();
+        skipped += 1;
+    }
+
+    // Advance past stale frames whenever a newer buffered frame is closer to `target_wgc_hns`
+    // and not prematurely in the future.
+    let tolerance = frame_interval_hns;
+    while queue.len() >= 2 {
+        let cur_err = (queue[0].system_relative_time_hns - target_wgc_hns).abs();
+        let next_ts = queue[1].system_relative_time_hns;
+        let next_err = (next_ts - target_wgc_hns).abs();
+        if next_ts <= target_wgc_hns + tolerance && next_err <= cur_err {
+            let _ = queue.pop_front();
+            skipped += 1;
+        } else {
+            break;
+        }
+    }
+
+    // Pop the front frame if its capture timestamp is due (within tolerance) OR if the 2–3 frame
+    // jitter buffer already holds >= 2 waiting frames (prevents false starvation after startup
+    // encoder warmup shifts `base_wgc_hns` behind wall time).
+    let front_due = queue
+        .front()
+        .is_some_and(|f| f.system_relative_time_hns <= target_wgc_hns + tolerance);
+    if (front_due || queue.len() >= 2)
+        && let Some(chosen) = queue.pop_front()
+    {
+        *last_frame = chosen;
+        return (true, skipped);
+    }
+
+    (false, skipped)
 }
 
 /// Starts either per-app WASAPI Process Loopback (if `game_audio_only` is enabled and a target
@@ -920,7 +969,11 @@ fn run_recording_inner(
         sync_mon.record_video(pkt.pts_90k);
         muxer.write_video(pkt)?;
     }
-    // Keep the full `CapturedFrame` alive so DWM cannot overwrite its texture until replaced.
+    // Anchor WGC `system_relative_time_hns` timeline and keep a 2-frame jitter buffer (~16.7 ms
+    // at 120 FPS) so DWM delivery jitter never drops or duplicates unique frames.
+    let base_wgc_hns = first_frame.system_relative_time_hns;
+    let buffer_delay_hns = frame_interval_hns * 2;
+    let mut frame_queue: VecDeque<CapturedFrame> = VecDeque::with_capacity(6);
     let mut last_encoded_seq = first_frame.seq;
     let mut last_frame = first_frame;
     let mut unique_frames: u64 = 1;
@@ -941,7 +994,7 @@ fn run_recording_inner(
         output = %output_path.display(),
         target_fps = fps,
         backend = video_encoder.backend_label(),
-        "Engine recording loop started (CFR + async disk writer + high priority)"
+        "Engine recording loop started (system_relative_time_hns 2-frame buffer + CFR + async disk writer)"
     );
 
     while !stop.load(Ordering::Relaxed) {
@@ -950,6 +1003,7 @@ fn run_recording_inner(
                 pause_started_hns = Some(clock.elapsed_hns());
             }
             // Drain incoming frames & audio while paused so buffers stay fresh.
+            frame_queue.clear();
             let _ = capture.try_take_latest();
             if let Some(ref lb) = loopback {
                 while lb.chunks().try_recv().is_ok() {}
@@ -965,10 +1019,8 @@ fn run_recording_inner(
             paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
         }
 
-        // 1. Always keep the freshest GPU frame from WGC without blocking.
-        if let Some(frame) = capture.try_take_latest() {
-            last_frame = frame;
-        }
+        // 1. Drain newly captured owned GPU frames into our 2–3 frame jitter buffer.
+        capture.drain_into(&mut frame_queue);
 
         // 2. Drain WASAPI loopback, Discord voice, & mic chunks into the drift-locked mixer.
         let mut peak_permille = 0u64;
@@ -1003,12 +1055,22 @@ fn run_recording_inner(
             }
         }
 
-        // 3. QPC-paced exact CFR encode at target FPS (60 / 120 FPS) with zero timestamp jitter.
+        // 3. Pace frames by WGC `system_relative_time_hns` with a 2-frame jitter buffer.
         let now_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
         counters
             .elapsed_tenths
             .store((now_hns / 1_000_000) as u64, Ordering::Relaxed);
-        if now_hns >= next_frame_hns {
+        let due_wall_hns = next_frame_hns + buffer_delay_hns;
+        if now_hns >= due_wall_hns {
+            let target_wgc_hns = base_wgc_hns + paused_total_hns + next_frame_hns;
+            let (_picked_unique, skipped) = select_frame_by_wgc_timestamp(
+                &mut frame_queue,
+                &mut last_frame,
+                target_wgc_hns,
+                frame_interval_hns,
+            );
+            skipped_schedule_frames += skipped;
+
             let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
             if last_frame.seq != last_encoded_seq {
                 unique_frames += 1;
@@ -1029,21 +1091,22 @@ fn run_recording_inner(
             next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             // If encoder fell behind by >3 frames (e.g., OS stall), catch up frame_idx cleanly
             // so A/V stays locked without speeding up playback.
-            if now_hns - next_frame_hns > frame_interval_hns * 3 {
-                let target_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+            if now_hns - (next_frame_hns + buffer_delay_hns) > frame_interval_hns * 3 {
+                let target_idx = (((now_hns - buffer_delay_hns).max(0) as u128 * fps as u128)
+                    / 10_000_000u128) as u64
+                    + 1;
                 skipped_schedule_frames += target_idx.saturating_sub(frame_idx);
                 frame_idx = target_idx;
                 next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
-            let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
+            let wait_us = ((due_wall_hns - now_hns) / 10).max(0) as u64;
             if wait_us > 1500 {
                 // Sleep in 1 ms granularity (with `timeBeginPeriod(1)`), waking early on new WGC frame.
-                if let Some(frame) =
-                    capture.recv_timeout(Duration::from_micros((wait_us - 800).min(4000)))
-                {
-                    last_frame = frame;
-                }
+                capture.wait_and_drain(
+                    Duration::from_micros((wait_us - 800).min(4000)),
+                    &mut frame_queue,
+                );
             } else if wait_us > 250 {
                 thread::yield_now();
             } else {
@@ -1051,9 +1114,10 @@ fn run_recording_inner(
             }
         }
 
-        // 4. Emit all due 1024-sample AAC frames anchored to QPC (1, 2, or 3 audio tracks).
+        // 4. Emit all due 1024-sample AAC frames anchored to the exact same video timeline
+        // (subtracting `buffer_delay_hns` so audio and buffered video remain locked in sync).
         if let Some(ref mut aac) = aac_encoder {
-            let elapsed_hns = (clock.elapsed_hns() - paused_total_hns).max(0);
+            let elapsed_hns = (clock.elapsed_hns() - paused_total_hns - buffer_delay_hns).max(0);
             if discord_aac_encoder.is_some() || mic_aac_encoder.is_some() {
                 for (pts_48k, sys_pcm, disc_pcm, mic_pcm) in
                     mixer.drain_due_triple_frames(elapsed_hns)
@@ -1378,6 +1442,9 @@ fn run_replay_inner(
             rg.push_video(p);
         }
     }
+    let base_wgc_hns = first_frame.system_relative_time_hns;
+    let buffer_delay_hns = frame_interval_hns * 2;
+    let mut frame_queue: VecDeque<CapturedFrame> = VecDeque::with_capacity(6);
     let mut last_encoded_seq = first_frame.seq;
     let mut last_frame = first_frame;
     let mut unique_frames: u64 = 1;
@@ -1392,13 +1459,11 @@ fn run_replay_inner(
         seconds = settings.replay_seconds,
         fps,
         backend = video_encoder.backend_label(),
-        "Instant Replay background ring buffer armed (CFR + high priority)"
+        "Instant Replay background ring buffer armed (system_relative_time_hns 2-frame buffer + CFR)"
     );
 
     while !stop.load(Ordering::Relaxed) {
-        if let Some(frame) = capture.try_take_latest() {
-            last_frame = frame;
-        }
+        capture.drain_into(&mut frame_queue);
         let mut peak_permille = 0u64;
         if let Some(ref lb) = loopback {
             while let Ok(chunk) = lb.chunks().try_recv() {
@@ -1432,7 +1497,17 @@ fn run_replay_inner(
         }
 
         let now_hns = clock.elapsed_hns();
-        if now_hns >= next_frame_hns {
+        let due_wall_hns = next_frame_hns + buffer_delay_hns;
+        if now_hns >= due_wall_hns {
+            let target_wgc_hns = base_wgc_hns + next_frame_hns;
+            let (_picked_unique, skipped) = select_frame_by_wgc_timestamp(
+                &mut frame_queue,
+                &mut last_frame,
+                target_wgc_hns,
+                frame_interval_hns,
+            );
+            skipped_schedule_frames += skipped;
+
             let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
             if last_frame.seq != last_encoded_seq {
                 unique_frames += 1;
@@ -1454,20 +1529,21 @@ fn run_replay_inner(
             }
             frame_idx += 1;
             next_frame_hns = exact_frame_due_hns(frame_idx, fps);
-            if now_hns - next_frame_hns > frame_interval_hns * 3 {
-                let target_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+            if now_hns - (next_frame_hns + buffer_delay_hns) > frame_interval_hns * 3 {
+                let target_idx = (((now_hns - buffer_delay_hns).max(0) as u128 * fps as u128)
+                    / 10_000_000u128) as u64
+                    + 1;
                 skipped_schedule_frames += target_idx.saturating_sub(frame_idx);
                 frame_idx = target_idx;
                 next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
-            let wait_us = ((next_frame_hns - now_hns) / 10).max(0) as u64;
+            let wait_us = ((due_wall_hns - now_hns) / 10).max(0) as u64;
             if wait_us > 1500 {
-                if let Some(frame) =
-                    capture.recv_timeout(Duration::from_micros((wait_us - 800).min(4000)))
-                {
-                    last_frame = frame;
-                }
+                capture.wait_and_drain(
+                    Duration::from_micros((wait_us - 800).min(4000)),
+                    &mut frame_queue,
+                );
             } else if wait_us > 250 {
                 thread::yield_now();
             } else {
@@ -1476,7 +1552,7 @@ fn run_replay_inner(
         }
 
         if let Some(ref mut aac) = aac_encoder {
-            let elapsed_hns = clock.elapsed_hns();
+            let elapsed_hns = (clock.elapsed_hns() - buffer_delay_hns).max(0);
             if discord_aac_encoder.is_some() || mic_aac_encoder.is_some() {
                 for (pts_48k, sys_pcm, disc_pcm, mic_pcm) in
                     mixer.drain_due_triple_frames(elapsed_hns)
