@@ -291,6 +291,9 @@ pub mod engine {
         pub output_path: String,
         pub duration_sec: f64,
         pub video_frames: u64,
+        pub unique_frames: u64,
+        pub duplicated_frames: u64,
+        pub dropped_frames: u64,
         pub audio_frames: u64,
         pub av_end_delta_ms: f64,
         pub nvenc_host_bytes: u64,
@@ -300,6 +303,9 @@ pub mod engine {
     pub struct LiveCounters {
         pub fps_tenths: AtomicU64,
         pub host_bytes: AtomicU64,
+        pub unique_frames: AtomicU64,
+        pub duplicated_frames: AtomicU64,
+        pub dropped_frames: AtomicU64,
         pub replay_active: AtomicBool,
         pub replay_buffered_tenths: AtomicU64,
         pub paused: AtomicBool,
@@ -311,6 +317,9 @@ pub mod engine {
             Self {
                 fps_tenths: AtomicU64::new(0),
                 host_bytes: AtomicU64::new(0),
+                unique_frames: AtomicU64::new(0),
+                duplicated_frames: AtomicU64::new(0),
+                dropped_frames: AtomicU64::new(0),
                 replay_active: AtomicBool::new(false),
                 replay_buffered_tenths: AtomicU64::new(0),
                 paused: AtomicBool::new(false),
@@ -379,7 +388,9 @@ pub mod engine {
             if next {
                 session.pause_started = Some(Instant::now());
                 self.counters.fps_tenths.store(0, Ordering::Relaxed);
-                self.counters.audio_level_permille.store(0, Ordering::Relaxed);
+                self.counters
+                    .audio_level_permille
+                    .store(0, Ordering::Relaxed);
             } else if let Some(ps) = session.pause_started.take() {
                 session.paused_accum += ps.elapsed();
                 self.counters
@@ -470,7 +481,9 @@ pub mod engine {
             let seg_dir_c = seg_dir.clone();
 
             self.counters.replay_active.store(true, Ordering::Relaxed);
-            self.counters.replay_buffered_tenths.store(0, Ordering::Relaxed);
+            self.counters
+                .replay_buffered_tenths
+                .store(0, Ordering::Relaxed);
 
             let handle = thread::Builder::new()
                 .name("pulse-unix-replay".into())
@@ -485,7 +498,10 @@ pub mod engine {
                             counters
                                 .replay_buffered_tenths
                                 .store((elapsed * 10.0) as u64, Ordering::Relaxed);
-                            prune_old_segments(&seg_dir_c, (cfg.replay_seconds / 2).max(2) as usize);
+                            prune_old_segments(
+                                &seg_dir_c,
+                                (cfg.replay_seconds / 2).max(2) as usize,
+                            );
                             if let Ok(Some(_)) = child.try_wait() {
                                 break;
                             }
@@ -521,7 +537,9 @@ pub mod engine {
                 let _ = fs::remove_dir_all(&rep.seg_dir);
             }
             self.counters.replay_active.store(false, Ordering::Relaxed);
-            self.counters.replay_buffered_tenths.store(0, Ordering::Relaxed);
+            self.counters
+                .replay_buffered_tenths
+                .store(0, Ordering::Relaxed);
         }
 
         pub fn save_replay(&self, settings: &AppSettings) -> Result<ReplaySaveInfo> {
@@ -531,7 +549,9 @@ pub mod engine {
                     .lock()
                     .map_err(|_| CaptureError::Pipeline("replay mutex poisoned".into()))?;
                 let Some(rep) = guard.as_ref() else {
-                    return Err(CaptureError::Pipeline("Instant Replay is not active".into()));
+                    return Err(CaptureError::Pipeline(
+                        "Instant Replay is not active".into(),
+                    ));
                 };
                 (
                     rep.seg_dir.clone(),
@@ -677,7 +697,9 @@ pub mod engine {
                 .max(0.1);
 
             self.counters.fps_tenths.store(0, Ordering::Relaxed);
-            self.counters.audio_level_permille.store(0, Ordering::Relaxed);
+            self.counters
+                .audio_level_permille
+                .store(0, Ordering::Relaxed);
 
             if let Some(prev_cfg) = self
                 .resume_replay_after_rec
@@ -696,6 +718,9 @@ pub mod engine {
                 output_path: session.output_path.to_string_lossy().into_owned(),
                 duration_sec: dur,
                 video_frames: est_frames,
+                unique_frames: 0,
+                duplicated_frames: 0,
+                dropped_frames: 0,
                 audio_frames: est_audio,
                 av_end_delta_ms: 0.0,
                 nvenc_host_bytes: 0,
@@ -795,7 +820,8 @@ pub mod engine {
             Ok(())
         } else {
             #[cfg(target_os = "macos")]
-            let hint = "ffmpeg not found — install with `brew install ffmpeg` to enable macOS recording";
+            let hint =
+                "ffmpeg not found — install with `brew install ffmpeg` to enable macOS recording";
             #[cfg(not(target_os = "macos"))]
             let hint = "ffmpeg not found — install with `sudo apt install ffmpeg` (or your distro package manager)";
             Err(CaptureError::Pipeline(hint.into()))

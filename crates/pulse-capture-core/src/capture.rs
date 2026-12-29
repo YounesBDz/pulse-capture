@@ -1,5 +1,6 @@
 //! Windows.Graphics.Capture (WGC) monitor capture delivering D3D11 textures directly on GPU.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,6 +37,8 @@ pub struct CapturedFrame {
     pub height: u32,
     /// QPC timestamp in 100-nanosecond units (`Direct3D11CaptureFrame::SystemRelativeTime`).
     pub system_relative_time_hns: i64,
+    /// Monotonically increasing sequence number assigned per unique WGC `FrameArrived` delivery.
+    pub seq: u64,
     _frame: Direct3D11CaptureFrame,
 }
 
@@ -192,6 +195,7 @@ pub struct WgcCaptureSession {
     session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
     latest_frame: Arc<Mutex<Option<CapturedFrame>>>,
+    dropped_before_consume: Arc<AtomicU64>,
     notify_rx: Receiver<()>,
     pub width: u32,
     pub height: u32,
@@ -257,6 +261,9 @@ impl WgcCaptureSession {
         // `Direct3D11CaptureFrame`s promptly while keeping the active frame alive until copied.
         let latest_frame: Arc<Mutex<Option<CapturedFrame>>> = Arc::new(Mutex::new(None));
         let latest_for_cb = Arc::clone(&latest_frame);
+        let dropped_before_consume = Arc::new(AtomicU64::new(0));
+        let dropped_for_cb = Arc::clone(&dropped_before_consume);
+        let seq_counter = Arc::new(AtomicU64::new(0));
         let (notify_tx, notify_rx): (Sender<()>, Receiver<()>) = crossbeam_channel::bounded(1);
 
         let handler =
@@ -272,14 +279,19 @@ impl WgcCaptureSession {
                         ) && let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>()
                             && let Ok(texture) = unsafe { access.GetInterface::<ID3D11Texture2D>() }
                         {
+                            let seq = seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
                             let captured = CapturedFrame {
                                 texture,
                                 width: content_size.Width.max(0) as u32,
                                 height: content_size.Height.max(0) as u32,
                                 system_relative_time_hns: rel_time.duration,
+                                seq,
                                 _frame: frame,
                             };
                             if let Ok(mut slot) = latest_for_cb.lock() {
+                                if slot.is_some() {
+                                    dropped_for_cb.fetch_add(1, Ordering::Relaxed);
+                                }
                                 // Replacing the slot drops any unconsumed stale frame immediately.
                                 *slot = Some(captured);
                             }
@@ -300,10 +312,16 @@ impl WgcCaptureSession {
             session,
             _item: item,
             latest_frame,
+            dropped_before_consume,
             notify_rx,
             width,
             height,
         })
+    }
+
+    /// Number of unique WGC frames overwritten before the encoder consumed them.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_before_consume.load(Ordering::Relaxed)
     }
 
     /// Takes the freshest captured GPU frame if one has arrived since the last call (non-blocking).

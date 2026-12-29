@@ -103,9 +103,9 @@ impl AsyncMuxer {
     }
 
     fn write_video(&mut self, pkt: crate::encoder::EncodedVideoPacket) -> Result<()> {
-        self.tx
-            .send(MuxCmd::Video(pkt))
-            .map_err(|_| CaptureError::Pipeline("Async muxer writer thread terminated early".into()))
+        self.tx.send(MuxCmd::Video(pkt)).map_err(|_| {
+            CaptureError::Pipeline("Async muxer writer thread terminated early".into())
+        })
     }
 
     fn write_audio_track(
@@ -113,9 +113,9 @@ impl AsyncMuxer {
         idx: usize,
         pkt: &crate::audio::aac::EncodedAudioPacket,
     ) -> Result<()> {
-        self.tx
-            .send(MuxCmd::Audio(idx, pkt.clone()))
-            .map_err(|_| CaptureError::Pipeline("Async muxer writer thread terminated early".into()))
+        self.tx.send(MuxCmd::Audio(idx, pkt.clone())).map_err(|_| {
+            CaptureError::Pipeline("Async muxer writer thread terminated early".into())
+        })
     }
 
     fn finish(self, end_pts_90k: u64) -> Result<(u64, u64)> {
@@ -162,12 +162,16 @@ fn start_system_or_game_audio(settings: &AppSettings) -> Option<WasapiCapture> {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
         let mut pid = 0u32;
         unsafe {
-            let _ = GetWindowThreadProcessId(HWND(hwnd_raw as *mut std::ffi::c_void), Some(&mut pid));
+            let _ =
+                GetWindowThreadProcessId(HWND(hwnd_raw as *mut std::ffi::c_void), Some(&mut pid));
         }
         if pid != 0 {
             match WasapiCapture::start(WasapiSource::ProcessLoopback(pid)) {
                 Ok(cap) => {
-                    info!(pid, "Per-app Game-Only WASAPI Process Loopback active (Discord/Spotify excluded)");
+                    info!(
+                        pid,
+                        "Per-app Game-Only WASAPI Process Loopback active (Discord/Spotify excluded)"
+                    );
                     return Some(cap);
                 }
                 Err(e) => {
@@ -201,6 +205,9 @@ pub struct RecordingFinishInfo {
     pub output_path: String,
     pub duration_sec: f64,
     pub video_frames: u64,
+    pub unique_frames: u64,
+    pub duplicated_frames: u64,
+    pub dropped_frames: u64,
     pub audio_frames: u64,
     pub av_end_delta_ms: f64,
     pub nvenc_host_bytes: u64,
@@ -226,6 +233,9 @@ pub struct LiveCounters {
     pub fps_tenths: AtomicU64,
     pub host_bytes: AtomicU64,
     pub elapsed_tenths: AtomicU64,
+    pub unique_frames: AtomicU64,
+    pub duplicated_frames: AtomicU64,
+    pub dropped_frames: AtomicU64,
     pub replay_active: AtomicBool,
     pub replay_buffered_tenths: AtomicU64,
     pub paused: AtomicBool,
@@ -239,6 +249,9 @@ impl Default for LiveCounters {
             fps_tenths: AtomicU64::new(0),
             host_bytes: AtomicU64::new(0),
             elapsed_tenths: AtomicU64::new(0),
+            unique_frames: AtomicU64::new(0),
+            duplicated_frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
             replay_active: AtomicBool::new(false),
             replay_buffered_tenths: AtomicU64::new(0),
             paused: AtomicBool::new(false),
@@ -280,7 +293,9 @@ impl RecordingEngine {
             .lock()
             .map_err(|_| CaptureError::Pipeline("engine mutex poisoned".into()))?;
         let Some(session) = guard.as_ref() else {
-            return Err(CaptureError::Pipeline("No active recording to pause".into()));
+            return Err(CaptureError::Pipeline(
+                "No active recording to pause".into(),
+            ));
         };
         let next = !session.pause_flag.load(Ordering::Relaxed);
         session.pause_flag.store(next, Ordering::Relaxed);
@@ -404,7 +419,9 @@ impl RecordingEngine {
             .store(0, Ordering::Relaxed);
         if !self.is_recording() {
             self.counters.fps_tenths.store(0, Ordering::Relaxed);
-            self.counters.audio_level_permille.store(0, Ordering::Relaxed);
+            self.counters
+                .audio_level_permille
+                .store(0, Ordering::Relaxed);
         }
         if let Some(r) = active {
             r.stop_flag.store(true, Ordering::Relaxed);
@@ -511,7 +528,9 @@ impl RecordingEngine {
             .spawn(move || {
                 run_recording_thread(cfg, path_clone, stop_clone, pause_clone, counters, ready_tx)
             })
-            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn recording thread: {e}")))?;
+            .map_err(|e| {
+                CaptureError::Pipeline(format!("failed to spawn recording thread: {e}"))
+            })?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => {
@@ -560,6 +579,10 @@ impl RecordingEngine {
             .join()
             .map_err(|_| CaptureError::Pipeline("Recording thread panicked".into()))?;
 
+        let unique_frames = self.counters.unique_frames.load(Ordering::Relaxed);
+        let duplicated_frames = self.counters.duplicated_frames.load(Ordering::Relaxed);
+        let dropped_frames = self.counters.dropped_frames.load(Ordering::Relaxed);
+
         self.counters.fps_tenths.store(0, Ordering::Relaxed);
         self.counters.elapsed_tenths.store(0, Ordering::Relaxed);
         self.counters.paused.store(false, Ordering::Relaxed);
@@ -596,6 +619,9 @@ impl RecordingEngine {
             output_path: path.to_string_lossy().into_owned(),
             duration_sec: report.duration_sec,
             video_frames: report.video_frames,
+            unique_frames,
+            duplicated_frames,
+            dropped_frames,
             audio_frames: report.audio_frames,
             av_end_delta_ms: report.av_end_delta_ms,
             nvenc_host_bytes: report.nvenc_host_bytes,
@@ -623,7 +649,9 @@ impl RecordingEngine {
         let handle = thread::Builder::new()
             .name("pulse-screenshot".into())
             .spawn(move || capture_png_screenshot(&cfg, &path_clone))
-            .map_err(|e| CaptureError::Pipeline(format!("failed to spawn screenshot thread: {e}")))?;
+            .map_err(|e| {
+                CaptureError::Pipeline(format!("failed to spawn screenshot thread: {e}"))
+            })?;
 
         handle
             .join()
@@ -779,26 +807,28 @@ fn run_recording_inner(
             + (discord_aac_encoder.is_some() as u8)
             + (mic_aac_encoder.is_some() as u8);
 
-        let muxer = AsyncMuxer::spawn(if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
-            ActiveMuxer::Fragmented(Box::new(FragmentedMp4Muxer::create(
-                &output_path,
-                out_w as u16,
-                out_h as u16,
-                fps,
-                actual_codec,
-                &sps_pps,
-                audio_track_count,
-            )?))
-        } else {
-            ActiveMuxer::Standard(Box::new(PulseMp4Muxer::create_with_audio_tracks(
-                &output_path,
-                out_w as u16,
-                out_h as u16,
-                fps,
-                &sps_pps,
-                audio_track_count,
-            )?))
-        })?;
+        let muxer = AsyncMuxer::spawn(
+            if settings.crash_safe_fmp4 || actual_codec == VideoCodec::Hevc {
+                ActiveMuxer::Fragmented(Box::new(FragmentedMp4Muxer::create(
+                    &output_path,
+                    out_w as u16,
+                    out_h as u16,
+                    fps,
+                    actual_codec,
+                    &sps_pps,
+                    audio_track_count,
+                )?))
+            } else {
+                ActiveMuxer::Standard(Box::new(PulseMp4Muxer::create_with_audio_tracks(
+                    &output_path,
+                    out_w as u16,
+                    out_h as u16,
+                    fps,
+                    &sps_pps,
+                    audio_track_count,
+                )?))
+            },
+        )?;
 
         Ok((
             capture,
@@ -891,7 +921,14 @@ fn run_recording_inner(
         muxer.write_video(pkt)?;
     }
     // Keep the full `CapturedFrame` alive so DWM cannot overwrite its texture until replaced.
+    let mut last_encoded_seq = first_frame.seq;
     let mut last_frame = first_frame;
+    let mut unique_frames: u64 = 1;
+    let mut duplicated_frames: u64 = 0;
+    let mut skipped_schedule_frames: u64 = 0;
+    counters.unique_frames.store(1, Ordering::Relaxed);
+    counters.duplicated_frames.store(0, Ordering::Relaxed);
+    counters.dropped_frames.store(0, Ordering::Relaxed);
     let mut frame_idx: u64 = 1;
     let mut next_frame_hns: i64 = exact_frame_due_hns(frame_idx, fps);
 
@@ -973,6 +1010,12 @@ fn run_recording_inner(
             .store((now_hns / 1_000_000) as u64, Ordering::Relaxed);
         if now_hns >= next_frame_hns {
             let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
+            if last_frame.seq != last_encoded_seq {
+                unique_frames += 1;
+                last_encoded_seq = last_frame.seq;
+            } else {
+                duplicated_frames += 1;
+            }
             let enc_tex = match scaler {
                 Some(ref s) => s.scale(&last_frame.texture)?,
                 None => &last_frame.texture,
@@ -987,7 +1030,9 @@ fn run_recording_inner(
             // If encoder fell behind by >3 frames (e.g., OS stall), catch up frame_idx cleanly
             // so A/V stays locked without speeding up playback.
             if now_hns - next_frame_hns > frame_interval_hns * 3 {
-                frame_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                let target_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                skipped_schedule_frames += target_idx.saturating_sub(frame_idx);
+                frame_idx = target_idx;
                 next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
@@ -1058,10 +1103,41 @@ fn run_recording_inner(
             counters
                 .host_bytes
                 .store(video_encoder.host_bytes(), Ordering::Relaxed);
+            counters
+                .unique_frames
+                .store(unique_frames, Ordering::Relaxed);
+            counters
+                .duplicated_frames
+                .store(duplicated_frames, Ordering::Relaxed);
+            counters.dropped_frames.store(
+                capture.dropped_frames() + skipped_schedule_frames,
+                Ordering::Relaxed,
+            );
             fps_window_start = Instant::now();
             fps_window_frames = 0;
         }
     }
+
+    let total_dropped = capture.dropped_frames() + skipped_schedule_frames;
+    counters
+        .unique_frames
+        .store(unique_frames, Ordering::Relaxed);
+    counters
+        .duplicated_frames
+        .store(duplicated_frames, Ordering::Relaxed);
+    counters
+        .dropped_frames
+        .store(total_dropped, Ordering::Relaxed);
+    let wall_secs = wall_start.elapsed().as_secs_f64().max(0.001);
+    info!(
+        output = %output_path.display(),
+        duration_sec = wall_secs,
+        unique_frames,
+        duplicated_frames,
+        dropped_frames = total_dropped,
+        unique_fps = unique_frames as f64 / wall_secs,
+        "Recording frame summary"
+    );
 
     if let Some(p_start) = pause_started_hns.take() {
         paused_total_hns += (clock.elapsed_hns() - p_start).max(0);
@@ -1290,7 +1366,9 @@ fn run_replay_inner(
     let _tg = TimerGuard;
 
     let first_tex = match scaler {
-        Some(ref s) => s.scale(&first_frame.texture).unwrap_or(&first_frame.texture),
+        Some(ref s) => s
+            .scale(&first_frame.texture)
+            .unwrap_or(&first_frame.texture),
         None => &first_frame.texture,
     };
     if let Ok(pkts) = video_encoder.encode_texture(first_tex, 0, true)
@@ -1300,7 +1378,11 @@ fn run_replay_inner(
             rg.push_video(p);
         }
     }
+    let mut last_encoded_seq = first_frame.seq;
     let mut last_frame = first_frame;
+    let mut unique_frames: u64 = 1;
+    let mut duplicated_frames: u64 = 0;
+    let mut skipped_schedule_frames: u64 = 0;
     let mut frame_idx: u64 = 1;
     let mut next_frame_hns = exact_frame_due_hns(frame_idx, fps);
     let mut last_stat_update = Instant::now();
@@ -1352,6 +1434,12 @@ fn run_replay_inner(
         let now_hns = clock.elapsed_hns();
         if now_hns >= next_frame_hns {
             let pts_90k = exact_cfr_pts_90k(frame_idx, fps);
+            if last_frame.seq != last_encoded_seq {
+                unique_frames += 1;
+                last_encoded_seq = last_frame.seq;
+            } else {
+                duplicated_frames += 1;
+            }
             let enc_tex = match scaler {
                 Some(ref s) => s.scale(&last_frame.texture).unwrap_or(&last_frame.texture),
                 None => &last_frame.texture,
@@ -1367,7 +1455,9 @@ fn run_replay_inner(
             frame_idx += 1;
             next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             if now_hns - next_frame_hns > frame_interval_hns * 3 {
-                frame_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                let target_idx = ((now_hns as u128 * fps as u128) / 10_000_000u128) as u64 + 1;
+                skipped_schedule_frames += target_idx.saturating_sub(frame_idx);
+                frame_idx = target_idx;
                 next_frame_hns = exact_frame_due_hns(frame_idx, fps);
             }
         } else {
@@ -1446,6 +1536,16 @@ fn run_replay_inner(
             counters
                 .host_bytes
                 .store(video_encoder.host_bytes(), Ordering::Relaxed);
+            counters
+                .unique_frames
+                .store(unique_frames, Ordering::Relaxed);
+            counters
+                .duplicated_frames
+                .store(duplicated_frames, Ordering::Relaxed);
+            counters.dropped_frames.store(
+                capture.dropped_frames() + skipped_schedule_frames,
+                Ordering::Relaxed,
+            );
             if let Ok(rg) = ring.lock() {
                 let sec_tenths = (rg.buffered_seconds() * 10.0).round() as u64;
                 counters
@@ -1457,6 +1557,12 @@ fn run_replay_inner(
         }
     }
 
+    info!(
+        unique_frames,
+        duplicated_frames,
+        dropped_frames = capture.dropped_frames() + skipped_schedule_frames,
+        "Instant Replay frame summary"
+    );
     capture.stop();
     if let Some(ref mut lb) = loopback {
         lb.stop();
@@ -1497,7 +1603,9 @@ fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<
         let capture = start_capture_for_settings(&d3d, settings)?;
         let frame = capture
             .recv_timeout(Duration::from_secs(2))
-            .ok_or_else(|| CaptureError::Pipeline("Timed out waiting for screenshot frame".into()))?;
+            .ok_or_else(|| {
+                CaptureError::Pipeline("Timed out waiting for screenshot frame".into())
+            })?;
         capture.stop();
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -1524,8 +1632,9 @@ fn capture_png_screenshot(settings: &AppSettings, out_path: &PathBuf) -> Result<
             d3d.device
                 .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
         }
-        let staging = staging
-            .ok_or_else(|| CaptureError::Pipeline("CreateTexture2D returned null staging".into()))?;
+        let staging = staging.ok_or_else(|| {
+            CaptureError::Pipeline("CreateTexture2D returned null staging".into())
+        })?;
 
         let src_res: ID3D11Resource = frame.texture.cast()?;
         let dst_res: ID3D11Resource = staging.cast()?;
@@ -1599,9 +1708,178 @@ mod cfr_120fps_tests {
         for i in 1..=1000u64 {
             let prev = exact_cfr_pts_90k(i - 1, 120);
             let cur = exact_cfr_pts_90k(i, 120);
-            assert_eq!(cur - prev, 750, "120 FPS must be exact 750 ticks (8.333 ms) per frame");
+            assert_eq!(
+                cur - prev,
+                750,
+                "120 FPS must be exact 750 ticks (8.333 ms) per frame"
+            );
         }
         assert_eq!(exact_frame_due_hns(120, 120), 10_000_000);
+    }
+
+    /// Spawns a real visible 640×360 Win32 window presenting unique D3D11 frames at >= 120 Hz
+    /// (`Present(0, 0)`, no VSync) so WGC receives a moving 120 Hz source.
+    fn spawn_moving_120hz_test_window() -> (isize, Arc<AtomicBool>, JoinHandle<u64>) {
+        use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Direct3D::{
+            D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
+        };
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDeviceAndSwapChain,
+            ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_DESC, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+        };
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            IDXGISwapChain,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
+            PeekMessageW, RegisterClassW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage,
+            WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        use windows_core::PCWSTR;
+
+        unsafe extern "system" fn wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let (tx, rx) = crossbeam_channel::bounded::<isize>(1);
+
+        let handle = thread::spawn(move || -> u64 {
+            let class_name: Vec<u16> = "Pulse120HzBenchWnd\0".encode_utf16().collect();
+            let title: Vec<u16> = "Pulse 120Hz Moving Source\0".encode_utf16().collect();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            unsafe {
+                let _ = RegisterClassW(&wc);
+            }
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    PCWSTR(class_name.as_ptr()),
+                    PCWSTR(title.as_ptr()),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    40,
+                    40,
+                    640,
+                    360,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("create 120 Hz benchmark window");
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+
+            let sc_desc = DXGI_SWAP_CHAIN_DESC {
+                BufferDesc: DXGI_MODE_DESC {
+                    Width: 640,
+                    Height: 360,
+                    RefreshRate: DXGI_RATIONAL {
+                        Numerator: 120,
+                        Denominator: 1,
+                    },
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    ..Default::default()
+                },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                OutputWindow: hwnd,
+                Windowed: true.into(),
+                SwapEffect: DXGI_SWAP_EFFECT_DISCARD,
+                Flags: 0,
+            };
+            let fl = [D3D_FEATURE_LEVEL_11_0];
+            let mut swap_chain: Option<IDXGISwapChain> = None;
+            let mut dev: Option<ID3D11Device> = None;
+            let mut ctx: Option<ID3D11DeviceContext> = None;
+            unsafe {
+                D3D11CreateDeviceAndSwapChain(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&fl),
+                    D3D11_SDK_VERSION,
+                    Some(&sc_desc),
+                    Some(&mut swap_chain),
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                )
+                .expect("create D3D11 swap chain for 120 Hz source");
+            }
+            let swap_chain = swap_chain.unwrap();
+            let dev = dev.unwrap();
+            let ctx = ctx.unwrap();
+            let backbuf: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0).unwrap() };
+            let mut rtv: Option<ID3D11RenderTargetView> = None;
+            unsafe {
+                dev.CreateRenderTargetView(&backbuf, None, Some(&mut rtv))
+                    .unwrap();
+            }
+            let rtv = rtv.unwrap();
+
+            let _ = tx.send(hwnd.0 as isize);
+
+            unsafe {
+                let _ = timeBeginPeriod(1);
+            }
+            let start = Instant::now();
+            let mut presented = 0u64;
+            while !stop_bg.load(Ordering::Relaxed) {
+                unsafe {
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let c = ((presented % 255) as f32) / 255.0;
+                    let rgba = [c, 1.0 - c, ((presented * 3) % 255) as f32 / 255.0, 1.0];
+                    ctx.ClearRenderTargetView(&rtv, &rgba);
+                    let _ = swap_chain.Present(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+                }
+                presented += 1;
+                // Pace source to ~125 Hz (8.0 ms per unique frame).
+                let target_us = presented * 8_000;
+                while (start.elapsed().as_micros() as u64) < target_us {
+                    let rem = target_us.saturating_sub(start.elapsed().as_micros() as u64);
+                    if rem > 1500 {
+                        thread::sleep(Duration::from_millis(1));
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                }
+            }
+            unsafe {
+                let _ = timeEndPeriod(1);
+                let _ = DestroyWindow(hwnd);
+            }
+            presented
+        });
+
+        let hwnd = rx.recv_timeout(Duration::from_secs(3)).expect("bench hwnd");
+        (hwnd, stop, handle)
     }
 
     #[test]
@@ -1611,11 +1889,17 @@ mod cfr_120fps_tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
         let _ = std::fs::create_dir_all(&tmp_dir);
 
+        let (bench_hwnd, stop_src, src_handle) = spawn_moving_120hz_test_window();
+        std::thread::sleep(Duration::from_millis(150));
+
         let cfg = AppSettings {
             output_dir: tmp_dir.to_string_lossy().into_owned(),
+            capture_mode: "window".into(),
+            window_hwnd: Some(bench_hwnd),
+            window_title: Some("Pulse 120Hz Moving Source".into()),
             fps: 120,
             bitrate_mbps: 36,
-            resolution: "1080p".into(),
+            resolution: "Native".into(),
             video_codec: "h264".into(),
             crash_safe_fmp4: true,
             audio_loopback: true,
@@ -1624,15 +1908,29 @@ mod cfr_120fps_tests {
         };
 
         let engine = RecordingEngine::new();
-        let path = engine.start_recording(&cfg).expect("start 120 FPS recording");
+        let path = engine
+            .start_recording(&cfg)
+            .expect("start 120 FPS recording");
         std::thread::sleep(Duration::from_millis(2500));
         let info = engine.stop_recording().expect("stop 120 FPS recording");
+        stop_src.store(true, Ordering::Relaxed);
+        let src_presented = src_handle.join().unwrap_or(0);
+
         let achieved_fps = info.video_frames as f64 / info.duration_sec.max(0.1);
+        let unique_fps = info.unique_frames as f64 / info.duration_sec.max(0.1);
         println!(
-            "120 FPS LIVE BENCHMARK: frames={}, duration={:.2}s, achieved_fps={:.1}, host_bytes={}, av_delta={:.1}ms",
-            info.video_frames, info.duration_sec, achieved_fps, info.nvenc_host_bytes, info.av_end_delta_ms
+            "120 FPS LIVE BENCHMARK: src_presented={}, encoded={}, unique={} ({:.1}/s), duplicated={}, dropped={}, duration={:.2}s, achieved_fps={:.1}, host_bytes={}, av_delta={:.1}ms",
+            src_presented,
+            info.video_frames,
+            info.unique_frames,
+            unique_fps,
+            info.duplicated_frames,
+            info.dropped_frames,
+            info.duration_sec,
+            achieved_fps,
+            info.nvenc_host_bytes,
+            info.av_end_delta_ms
         );
-        assert!(info.video_frames >= 220, "expected >=220 frames in 2.5s at 120 FPS, got {}", info.video_frames);
 
         if let Ok(out) = std::process::Command::new("ffprobe")
             .args([
@@ -1669,5 +1967,14 @@ mod cfr_120fps_tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        assert!(
+            unique_fps >= 115.0,
+            "120 FPS benchmark requires >= 115.0 unique frames/s from moving 120 Hz source, got {:.1}/s (unique={}, duplicated={}, dropped={})",
+            unique_fps,
+            info.unique_frames,
+            info.duplicated_frames,
+            info.dropped_frames
+        );
     }
 }
