@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-    GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
@@ -244,8 +244,14 @@ impl WgcCaptureSession {
         // Best-effort: disable yellow capture border on Windows 11 21H2+ when supported.
         let _ = session.SetIsBorderRequired(false);
         let _ = session.SetIsCursorCaptureEnabled(true);
-        // Critical for 120+ FPS on Windows 11 22H2/24H2+: disable DWM 60 Hz WGC throttling.
-        let _ = session.SetMinUpdateInterval(TimeSpan { duration: 0 });
+        // Set MinUpdateInterval to 1 ms (10_000 × 100 ns) rather than 0, because 0 resets to the
+        // platform default on Windows 11 and can throttle WGC below 120 FPS.
+        if let Err(e) = session.SetMinUpdateInterval(TimeSpan { duration: 10_000 }) {
+            warn!(
+                error = %e,
+                "GraphicsCaptureSession::SetMinUpdateInterval(1 ms) failed or unsupported on this Windows build"
+            );
+        }
 
         // Latest-frame slot guarantees we NEVER drop the newest frame and always close stale
         // `Direct3D11CaptureFrame`s promptly while keeping the active frame alive until copied.
@@ -253,37 +259,38 @@ impl WgcCaptureSession {
         let latest_for_cb = Arc::clone(&latest_frame);
         let (notify_tx, notify_rx): (Sender<()>, Receiver<()>) = crossbeam_channel::bounded(1);
 
-        let handler = TypedEventHandler::<Direct3D11CaptureFramePool, windows_core::IInspectable>::new(
-            move |pool, _| {
-                if let Some(pool) = pool.as_ref()
-                    && let Ok(frame) = pool.TryGetNextFrame()
-                {
-                    if let (Ok(surface), Ok(rel_time), Ok(content_size)) = (
-                        frame.Surface(),
-                        frame.SystemRelativeTime(),
-                        frame.ContentSize(),
-                    ) && let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>()
-                        && let Ok(texture) = unsafe { access.GetInterface::<ID3D11Texture2D>() }
+        let handler =
+            TypedEventHandler::<Direct3D11CaptureFramePool, windows_core::IInspectable>::new(
+                move |pool, _| {
+                    if let Some(pool) = pool.as_ref()
+                        && let Ok(frame) = pool.TryGetNextFrame()
                     {
-                        let captured = CapturedFrame {
-                            texture,
-                            width: content_size.Width.max(0) as u32,
-                            height: content_size.Height.max(0) as u32,
-                            system_relative_time_hns: rel_time.duration,
-                            _frame: frame,
-                        };
-                        if let Ok(mut slot) = latest_for_cb.lock() {
-                            // Replacing the slot drops any unconsumed stale frame immediately.
-                            *slot = Some(captured);
+                        if let (Ok(surface), Ok(rel_time), Ok(content_size)) = (
+                            frame.Surface(),
+                            frame.SystemRelativeTime(),
+                            frame.ContentSize(),
+                        ) && let Ok(access) = surface.cast::<IDirect3DDxgiInterfaceAccess>()
+                            && let Ok(texture) = unsafe { access.GetInterface::<ID3D11Texture2D>() }
+                        {
+                            let captured = CapturedFrame {
+                                texture,
+                                width: content_size.Width.max(0) as u32,
+                                height: content_size.Height.max(0) as u32,
+                                system_relative_time_hns: rel_time.duration,
+                                _frame: frame,
+                            };
+                            if let Ok(mut slot) = latest_for_cb.lock() {
+                                // Replacing the slot drops any unconsumed stale frame immediately.
+                                *slot = Some(captured);
+                            }
+                            let _ = notify_tx.try_send(());
+                        } else {
+                            let _ = frame.Close();
                         }
-                        let _ = notify_tx.try_send(());
-                    } else {
-                        let _ = frame.Close();
                     }
-                }
-                Ok(())
-            },
-        );
+                    Ok(())
+                },
+            );
 
         frame_pool.FrameArrived(&handler)?;
         session.StartCapture()?;
