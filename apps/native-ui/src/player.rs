@@ -22,7 +22,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFAudioFormat_Float,
     MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFShutdown, MFStartup, MFSTARTUP_NOSOCKET, MFVideoFormat_RGB32,
+    MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFVideoFormat_RGB32,
 };
 #[cfg(windows)]
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -110,11 +110,8 @@ impl InAppVideoPlayer {
             if let Some(ref mut tex) = self.texture {
                 tex.set(img, TextureOptions::LINEAR);
             } else {
-                self.texture = Some(ctx.load_texture(
-                    "in_app_video_frame",
-                    img,
-                    TextureOptions::LINEAR,
-                ));
+                self.texture =
+                    Some(ctx.load_texture("in_app_video_frame", img, TextureOptions::LINEAR));
             }
         }
         self.texture.as_ref()
@@ -195,6 +192,19 @@ impl Drop for InAppVideoPlayer {
 pub fn extract_mp4_thumbnail_native(path: &str, max_w: u32) -> Option<(usize, usize, Vec<u8>)> {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mf_ok = unsafe { MFStartup(MF_API_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
+    // Raise timer resolution to 1 ms while playing video so 60/120 FPS pacing doesn't quantize to 15.6 ms.
+    struct PlayTimerGuard;
+    impl Drop for PlayTimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+    unsafe {
+        let _ = windows::Win32::Media::timeBeginPeriod(1);
+    }
+    let _play_timer = PlayTimerGuard;
 
     let result = (|| -> Option<(usize, usize, Vec<u8>)> {
         let reader = open_video_source_reader(path)?;
@@ -238,7 +248,11 @@ pub fn extract_mp4_thumbnail_native(path: &str, max_w: u32) -> Option<(usize, us
                         target_h.min(src_h),
                         image::imageops::FilterType::Triangle,
                     );
-                    return Some((thumb.width() as usize, thumb.height() as usize, thumb.into_raw()));
+                    return Some((
+                        thumb.width() as usize,
+                        thumb.height() as usize,
+                        thumb.into_raw(),
+                    ));
                 }
                 if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     break;
@@ -283,10 +297,18 @@ fn open_video_source_reader(path: &str) -> Option<IMFSourceReader> {
 
     let out_type: IMFMediaType = unsafe { MFCreateMediaType().ok()? };
     unsafe {
-        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
-        out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
+        out_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .ok()?;
+        out_type
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+            .ok()?;
         reader
-            .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &out_type)
+            .SetCurrentMediaType(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                None,
+                &out_type,
+            )
             .ok()?;
     }
     Some(reader)
@@ -373,6 +395,19 @@ fn stream_mf_video(
 ) {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mf_ok = unsafe { MFStartup(MF_API_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
+    // Raise timer resolution to 1 ms while playing video so 60/120 FPS pacing doesn't quantize to 15.6 ms.
+    struct PlayTimerGuard;
+    impl Drop for PlayTimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+    unsafe {
+        let _ = windows::Win32::Media::timeBeginPeriod(1);
+    }
+    let _play_timer = PlayTimerGuard;
 
     if let Some(reader) = open_video_source_reader(path)
         && let Some((src_w, src_h, stride)) = read_video_dimensions(&reader)
@@ -386,7 +421,9 @@ fn stream_mf_video(
         // Downscale high-res clips for snappy GPU texture uploads inside the preview modal.
         let max_w = 960u32;
         let (out_w, out_h) = if src_w > max_w {
-            let h = ((src_h as f64 * max_w as f64) / src_w as f64).round().max(1.0) as u32;
+            let h = ((src_h as f64 * max_w as f64) / src_w as f64)
+                .round()
+                .max(1.0) as u32;
             (max_w, h)
         } else {
             (src_w, src_h)
@@ -438,8 +475,8 @@ fn stream_mf_video(
             if start_sec > 0.05 && pts_sec + 0.05 < start_sec {
                 continue;
             }
-            // Cap preview UI texture uploads at ~30 FPS so 120 FPS clips play back effortlessly.
-            if last_sent_pts >= 0.0 && (pts_sec - last_sent_pts) < 0.028 {
+            // Allow up to 120 FPS smooth playback inside the preview modal (was capped at 30 FPS).
+            if last_sent_pts >= 0.0 && (pts_sec - last_sent_pts) < 0.0075 {
                 continue;
             }
 
@@ -475,7 +512,11 @@ fn stream_mf_video(
                             out_h,
                             image::imageops::FilterType::Nearest,
                         );
-                        (resized.width() as usize, resized.height() as usize, resized.into_raw())
+                        (
+                            resized.width() as usize,
+                            resized.height() as usize,
+                            resized.into_raw(),
+                        )
                     } else {
                         continue;
                     }
@@ -515,6 +556,19 @@ fn stream_mf_wasapi_audio(
 ) {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mf_ok = unsafe { MFStartup(MF_API_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
+    // Raise timer resolution to 1 ms while playing video so 60/120 FPS pacing doesn't quantize to 15.6 ms.
+    struct PlayTimerGuard;
+    impl Drop for PlayTimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+    unsafe {
+        let _ = windows::Win32::Media::timeBeginPeriod(1);
+    }
+    let _play_timer = PlayTimerGuard;
 
     let _ = (|| -> Option<()> {
         let enumerator: IMMDeviceEnumerator =
@@ -559,7 +613,9 @@ fn stream_mf_wasapi_audio(
         unsafe {
             a_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).ok()?;
             a_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).ok()?;
-            a_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, mix_rate).ok()?;
+            a_type
+                .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, mix_rate)
+                .ok()?;
             a_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, mix_ch).ok()?;
             a_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32).ok()?;
             reader

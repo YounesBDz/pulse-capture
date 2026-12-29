@@ -1502,13 +1502,16 @@ impl eframe::App for PulseNativeApp {
         // - Gentle ~16 Hz breathing pulse on Home idle
         // - Low-power 2 Hz telemetry refresh on static tabs
         if !self.is_hidden_to_tray {
+            let video_playing = self.video_player.as_ref().is_some_and(|vp| vp.playing);
             let actively_animating = self.telemetry.recording
                 || self.telemetry.replay_active
-                || self.video_player.as_ref().is_some_and(|vp| vp.playing)
+                || video_playing
                 || self.toast.is_some()
                 || self.test_rec_running
                 || self.discord_export_running;
-            let repaint_ms = if actively_animating {
+            let repaint_ms = if video_playing {
+                8
+            } else if actively_animating {
                 33
             } else if self.nav == NavTab::Home {
                 60

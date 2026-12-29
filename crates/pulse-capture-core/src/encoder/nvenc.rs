@@ -51,13 +51,15 @@ impl NvencD3d11Encoder {
         };
         enc_cfg.pixel_format = PixelFormat::Bgra8;
         enc_cfg.color = Some(ColorDescription::BGRA_DESKTOP);
-        // Use P1 (fastest) for high-refresh 90-120+ FPS capture, P3 for 60 FPS.
+        // Use HighQuality tuning + P4 preset for smooth local recording (UltraLowLatency shrinks
+        // VBV to 1 frame and causes visible motion judder during playback). Keep b_frames=0 for
+        // deterministic CFR timestamps and zero decoder reorder stutter at 60/120 FPS.
         enc_cfg.preset = if cfg.fps >= 90 {
-            Preset::P1
-        } else {
             Preset::P3
+        } else {
+            Preset::P4
         };
-        enc_cfg.tuning = Tuning::UltraLowLatency;
+        enc_cfg.tuning = Tuning::HighQuality;
         enc_cfg.profile = match cfg.codec {
             VideoCodec::Hevc => Profile::Auto,
             VideoCodec::H264 => Profile::H264High,
@@ -86,7 +88,10 @@ impl NvencD3d11Encoder {
                 h264_cfg.b_frames = enc_cfg.b_frames;
                 h264_cfg.zero_reorder_delay = enc_cfg.zero_reorder_delay;
                 h264_cfg.rate_control = enc_cfg.rate_control;
-                (Encoder::with_d3d11(&h264_cfg, &nv_device)?, VideoCodec::H264)
+                (
+                    Encoder::with_d3d11(&h264_cfg, &nv_device)?,
+                    VideoCodec::H264,
+                )
             }
             Err(e) => return Err(e.into()),
         };
