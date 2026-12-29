@@ -28,7 +28,9 @@ use crate::audio::wasapi::{
 use crate::capture::{CapturedFrame, WgcCaptureSession};
 use crate::clock::MasterClock;
 use crate::d3d11::{D3d11Context, GpuTextureScaler, resolve_target_dimensions};
-use crate::encoder::{UniversalVideoEncoder, VideoCodec, VideoEncoderConfig};
+use crate::encoder::{
+    EncoderPreference, EncoderPreset, UniversalVideoEncoder, VideoCodec, VideoEncoderConfig,
+};
 use crate::error::{CaptureError, Result};
 use crate::fmp4::FragmentedMp4Muxer;
 use crate::gallery::{build_clip_output_path, enforce_storage_cap, save_markers};
@@ -315,6 +317,17 @@ pub struct RecordingEngine {
     replay: Mutex<Option<ActiveReplay>>,
     resume_replay_after_rec: Mutex<Option<AppSettings>>,
     pub counters: Arc<LiveCounters>,
+}
+
+impl Drop for RecordingEngine {
+    fn drop(&mut self) {
+        if self.is_recording() {
+            let _ = self.stop_recording();
+        }
+        if self.is_replay_active() {
+            self.stop_replay();
+        }
+    }
 }
 
 impl RecordingEngine {
@@ -789,6 +802,8 @@ fn run_recording_inner(
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
             codec: VideoCodec::from_setting(&settings.video_codec),
+            preference: EncoderPreference::from_setting(&settings.encoder_preference),
+            preset: EncoderPreset::from_setting(&settings.encoder_preset),
         };
         let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
         let actual_codec = video_encoder.actual_codec();
@@ -939,6 +954,9 @@ fn run_recording_inner(
     if let Some(ref lb) = loopback {
         while lb.chunks().try_recv().is_ok() {}
     }
+    if let Some(ref dc) = discord_cap {
+        while dc.chunks().try_recv().is_ok() {}
+    }
     if let Some(ref m) = mic {
         while m.chunks().try_recv().is_ok() {}
     }
@@ -1012,6 +1030,9 @@ fn run_recording_inner(
             let _ = capture.try_take_latest();
             if let Some(ref lb) = loopback {
                 while lb.chunks().try_recv().is_ok() {}
+            }
+            if let Some(ref dc) = discord_cap {
+                while dc.chunks().try_recv().is_ok() {}
             }
             if let Some(ref m) = mic {
                 while m.chunks().try_recv().is_ok() {}
@@ -1306,6 +1327,8 @@ fn run_replay_inner(
             bitrate_bps: settings.bitrate_mbps.max(2) * 1_000_000,
             gop_seconds: 2,
             codec: VideoCodec::from_setting(&settings.video_codec),
+            preference: EncoderPreference::from_setting(&settings.encoder_preference),
+            preset: EncoderPreset::from_setting(&settings.encoder_preset),
         };
         let video_encoder = UniversalVideoEncoder::new(&d3d, &enc_cfg)?;
         let actual_codec = video_encoder.actual_codec();
@@ -1411,6 +1434,9 @@ fn run_replay_inner(
 
     if let Some(ref lb) = loopback {
         while lb.chunks().try_recv().is_ok() {}
+    }
+    if let Some(ref dc) = discord_cap {
+        while dc.chunks().try_recv().is_ok() {}
     }
     if let Some(ref m) = mic {
         while m.chunks().try_recv().is_ok() {}

@@ -2,8 +2,8 @@
 //! - Windows: 100% Native Media Foundation (`IMFSourceReader`) + WASAPI audio (zero `ffmpeg`).
 //! - macOS / Linux: Real-time `ffmpeg` raw RGBA frame stream + thumbnail extraction.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -50,15 +50,18 @@ pub struct InAppVideoPlayer {
     pub muted: bool,
     texture: Option<TextureHandle>,
     frame_rx: Option<Receiver<VideoFrameMsg>>,
+    egui_ctx: Option<egui::Context>,
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     mute_flag: Arc<AtomicBool>,
+    eof_flag: Arc<AtomicBool>,
+    error_msg: Arc<Mutex<Option<String>>>,
     video_worker: Option<JoinHandle<()>>,
     audio_worker: Option<JoinHandle<()>>,
 }
 
 impl InAppVideoPlayer {
-    pub fn open(clip_path: String, duration_sec: f64) -> Self {
+    pub fn open(clip_path: String, duration_sec: f64, egui_ctx: egui::Context) -> Self {
         let mut player = Self {
             clip_path,
             duration_sec: duration_sec.max(0.1),
@@ -67,9 +70,12 @@ impl InAppVideoPlayer {
             muted: false,
             texture: None,
             frame_rx: None,
+            egui_ctx: Some(egui_ctx),
             stop_flag: Arc::new(AtomicBool::new(false)),
             pause_flag: Arc::new(AtomicBool::new(false)),
             mute_flag: Arc::new(AtomicBool::new(false)),
+            eof_flag: Arc::new(AtomicBool::new(false)),
+            error_msg: Arc::new(Mutex::new(None)),
             video_worker: None,
             audio_worker: None,
         };
@@ -77,10 +83,17 @@ impl InAppVideoPlayer {
         player
     }
 
+    pub fn error_message(&self) -> Option<String> {
+        self.error_msg.lock().ok().and_then(|g| g.clone())
+    }
+
     pub fn toggle_play(&mut self) {
         self.playing = !self.playing;
         self.pause_flag.store(!self.playing, Ordering::Relaxed);
-        if self.playing && self.current_sec >= self.duration_sec - 0.15 {
+        if self.playing
+            && (self.eof_flag.load(Ordering::Relaxed)
+                || self.current_sec >= self.duration_sec - 0.15)
+        {
             self.seek(0.0);
         }
     }
@@ -98,6 +111,10 @@ impl InAppVideoPlayer {
 
     /// Pulls the latest decoded frame into the GPU texture (non-blocking).
     pub fn update_texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+        if self.eof_flag.swap(false, Ordering::Relaxed) {
+            self.playing = false;
+            self.pause_flag.store(true, Ordering::Relaxed);
+        }
         let mut latest: Option<VideoFrameMsg> = None;
         if let Some(ref rx) = self.frame_rx {
             while let Ok(msg) = rx.try_recv() {
@@ -133,23 +150,39 @@ impl InAppVideoPlayer {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(!self.playing));
         let mute_flag = Arc::new(AtomicBool::new(self.muted));
+        let eof_flag = Arc::new(AtomicBool::new(false));
+        let error_msg = Arc::new(Mutex::new(None));
         self.stop_flag = Arc::clone(&stop_flag);
         self.pause_flag = Arc::clone(&pause_flag);
         self.mute_flag = Arc::clone(&mute_flag);
+        self.eof_flag = Arc::clone(&eof_flag);
+        self.error_msg = Arc::clone(&error_msg);
 
         let (tx, rx): (Sender<VideoFrameMsg>, Receiver<VideoFrameMsg>) =
             crossbeam_channel::bounded(2);
         self.frame_rx = Some(rx);
+        let repaint_ctx = self.egui_ctx.clone();
 
         #[cfg(windows)]
         {
             let v_path = self.clip_path.clone();
             let v_stop = Arc::clone(&stop_flag);
             let v_pause = Arc::clone(&pause_flag);
+            let v_eof = Arc::clone(&eof_flag);
+            let v_err = Arc::clone(&error_msg);
             self.video_worker = thread::Builder::new()
                 .name("pulse-mf-video-player".into())
                 .spawn(move || {
-                    stream_mf_video(&v_path, start_sec, v_stop, v_pause, tx);
+                    stream_mf_video(
+                        &v_path,
+                        start_sec,
+                        v_stop,
+                        v_pause,
+                        v_eof,
+                        v_err,
+                        tx,
+                        repaint_ctx,
+                    );
                 })
                 .ok();
 
@@ -170,10 +203,21 @@ impl InAppVideoPlayer {
             let v_path = self.clip_path.clone();
             let v_stop = Arc::clone(&stop_flag);
             let v_pause = Arc::clone(&pause_flag);
+            let v_eof = Arc::clone(&eof_flag);
+            let v_err = Arc::clone(&error_msg);
             self.video_worker = thread::Builder::new()
                 .name("pulse-unix-video-player".into())
                 .spawn(move || {
-                    stream_unix_video(&v_path, start_sec, v_stop, v_pause, tx);
+                    stream_unix_video(
+                        &v_path,
+                        start_sec,
+                        v_stop,
+                        v_pause,
+                        v_eof,
+                        v_err,
+                        tx,
+                        repaint_ctx,
+                    );
                 })
                 .ok();
         }
@@ -386,12 +430,16 @@ fn sample_rgb32_to_rgba(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn stream_mf_video(
     path: &str,
     start_sec: f64,
     stop: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
+    eof: Arc<AtomicBool>,
+    error_msg: Arc<Mutex<Option<String>>>,
     tx: Sender<VideoFrameMsg>,
+    repaint_ctx: Option<egui::Context>,
 ) {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mf_ok = unsafe { MFStartup(MF_API_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
@@ -418,8 +466,8 @@ fn stream_mf_video(
             let _ = seek_reader_hns(&reader, (start_sec * 10_000_000.0) as i64);
         }
 
-        // Downscale high-res clips for snappy GPU texture uploads inside the preview modal.
-        let max_w = 960u32;
+        // Downscale ultra-high-res clips cleanly for sharp 720p+ GPU texture uploads in Clip Editor.
+        let max_w = 1280u32;
         let (out_w, out_h) = if src_w > max_w {
             let h = ((src_h as f64 * max_w as f64) / src_w as f64)
                 .round()
@@ -434,9 +482,11 @@ fn stream_mf_video(
         let mut paused_accum = Duration::ZERO;
         let mut pause_started: Option<Instant> = None;
         let mut last_sent_pts = -1.0f64;
+        // Always decode & emit the first frame at `start_sec` even while paused (fixes paused seek / -1f / +1f!).
+        let mut emitted_first_frame = false;
 
         while !stop.load(Ordering::Relaxed) {
-            if pause.load(Ordering::Relaxed) {
+            if emitted_first_frame && pause.load(Ordering::Relaxed) {
                 if pause_started.is_none() {
                     pause_started = Some(Instant::now());
                 }
@@ -464,6 +514,10 @@ fn stream_mf_video(
                 break;
             }
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                eof.store(true, Ordering::Relaxed);
+                if let Some(ref c) = repaint_ctx {
+                    c.request_repaint();
+                }
                 break;
             }
             let Some(smp) = sample else {
@@ -475,8 +529,8 @@ fn stream_mf_video(
             if start_sec > 0.05 && pts_sec + 0.05 < start_sec {
                 continue;
             }
-            // Allow up to 120 FPS smooth playback inside the preview modal (was capped at 30 FPS).
-            if last_sent_pts >= 0.0 && (pts_sec - last_sent_pts) < 0.0075 {
+            // Allow up to 120 FPS smooth playback inside Clip Editor.
+            if emitted_first_frame && last_sent_pts >= 0.0 && (pts_sec - last_sent_pts) < 0.0075 {
                 continue;
             }
 
@@ -484,20 +538,22 @@ fn stream_mf_video(
                 wall_origin = Instant::now();
                 pts_sec
             });
-            let target_rel = (pts_sec - base).max(0.0);
-            loop {
-                if stop.load(Ordering::Relaxed) || pause.load(Ordering::Relaxed) {
-                    break;
+            if emitted_first_frame {
+                let target_rel = (pts_sec - base).max(0.0);
+                loop {
+                    if stop.load(Ordering::Relaxed) || pause.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let elapsed = wall_origin
+                        .elapsed()
+                        .saturating_sub(paused_accum)
+                        .as_secs_f64();
+                    if elapsed >= target_rel {
+                        break;
+                    }
+                    let sleep_ms = ((target_rel - elapsed) * 1000.0).min(15.0) as u64;
+                    thread::sleep(Duration::from_millis(sleep_ms.max(1)));
                 }
-                let elapsed = wall_origin
-                    .elapsed()
-                    .saturating_sub(paused_accum)
-                    .as_secs_f64();
-                if elapsed >= target_rel {
-                    break;
-                }
-                let sleep_ms = ((target_rel - elapsed) * 1000.0).min(15.0) as u64;
-                thread::sleep(Duration::from_millis(sleep_ms.max(1)));
             }
             if stop.load(Ordering::Relaxed) {
                 break;
@@ -510,7 +566,7 @@ fn stream_mf_video(
                             &img,
                             out_w,
                             out_h,
-                            image::imageops::FilterType::Nearest,
+                            image::imageops::FilterType::Triangle,
                         );
                         (
                             resized.width() as usize,
@@ -525,13 +581,27 @@ fn stream_mf_video(
                 };
 
                 last_sent_pts = pts_sec;
+                emitted_first_frame = true;
                 let _ = tx.try_send(VideoFrameMsg {
                     width: w,
                     height: h,
                     rgba: final_rgba,
                     pts_sec,
                 });
+                if let Some(ref c) = repaint_ctx {
+                    c.request_repaint();
+                }
             }
+        }
+    } else {
+        if let Ok(mut g) = error_msg.lock() {
+            *g = Some(
+                "Could not decode video stream natively (HEVC clips require the Windows HEVC Video Extension, or click OS Player)."
+                    .into(),
+            );
+        }
+        if let Some(ref c) = repaint_ctx {
+            c.request_repaint();
         }
     }
 
@@ -765,12 +835,16 @@ pub fn extract_mp4_thumbnail_native(path: &str, max_w: u32) -> Option<(usize, us
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 fn stream_unix_video(
     path: &str,
     start_sec: f64,
     stop: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
+    eof: Arc<AtomicBool>,
+    error_msg: Arc<Mutex<Option<String>>>,
     tx: Sender<VideoFrameMsg>,
+    repaint_ctx: Option<egui::Context>,
 ) {
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -801,6 +875,9 @@ fn stream_unix_video(
         .stderr(Stdio::null())
         .spawn()
     else {
+        if let Ok(mut g) = error_msg.lock() {
+            *g = Some("ffmpeg not found for in-app preview (install ffmpeg or click OS Player).".into());
+        }
         return;
     };
 
@@ -811,23 +888,29 @@ fn stream_unix_video(
 
     let mut buf = vec![0u8; frame_bytes];
     let mut frame_idx = 0u64;
+    let mut emitted_first = false;
     while !stop.load(Ordering::Relaxed) {
-        if pause.load(Ordering::Relaxed) {
+        if emitted_first && pause.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(16));
             continue;
         }
         let t0 = Instant::now();
         if stdout.read_exact(&mut buf).is_err() {
+            eof.store(true, Ordering::Relaxed);
             break;
         }
         let pts_sec = start_sec + (frame_idx as f64) / fps;
         frame_idx += 1;
+        emitted_first = true;
         let _ = tx.try_send(VideoFrameMsg {
             width,
             height,
             rgba: buf.clone(),
             pts_sec,
         });
+        if let Some(ref c) = repaint_ctx {
+            c.request_repaint();
+        }
         let spent = t0.elapsed();
         if spent < frame_dur {
             thread::sleep(frame_dur - spent);

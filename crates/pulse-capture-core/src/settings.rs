@@ -44,6 +44,22 @@ impl Default for HotkeySettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameProfile {
+    pub name: String,
+    pub exe_name: String,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub video_codec: String, // "h264" | "hevc"
+    pub replay_seconds: u32,
+    pub game_audio_only: bool,
+    pub discord_audio_track: bool,
+    pub separate_audio_tracks: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -101,6 +117,10 @@ pub struct AppSettings {
     pub mic_noise_gate: bool,
     #[serde(default = "default_video_codec")]
     pub video_codec: String, // "h264" | "hevc"
+    #[serde(default = "default_encoder_preference")]
+    pub encoder_preference: String, // "auto" | "nvenc" | "hw_mf" | "software"
+    #[serde(default = "default_encoder_preset")]
+    pub encoder_preset: String, // "performance" | "balanced" | "quality"
     #[serde(default = "default_true")]
     pub crash_safe_fmp4: bool,
     #[serde(default)]
@@ -115,6 +135,10 @@ pub struct AppSettings {
     pub discord_audio_track: bool,
     #[serde(default = "default_volume_pct")]
     pub discord_volume_pct: u32,
+    #[serde(default)]
+    pub overlay_show_telemetry: bool,
+    #[serde(default)]
+    pub game_profiles: Vec<GameProfile>,
 }
 
 fn default_true() -> bool {
@@ -127,6 +151,14 @@ fn default_volume_pct() -> u32 {
 
 fn default_video_codec() -> String {
     "h264".into()
+}
+
+fn default_encoder_preference() -> String {
+    "auto".into()
+}
+
+fn default_encoder_preset() -> String {
+    "balanced".into()
 }
 
 fn default_overlay_fps_mode() -> String {
@@ -189,6 +221,8 @@ impl Default for AppSettings {
             mic_volume_pct: 100,
             mic_noise_gate: false,
             video_codec: "h264".into(),
+            encoder_preference: "auto".into(),
+            encoder_preset: "balanced".into(),
             crash_safe_fmp4: true,
             game_audio_only: false,
             per_game_subfolders: true,
@@ -196,6 +230,8 @@ impl Default for AppSettings {
             favorite_clips: Vec::new(),
             discord_audio_track: false,
             discord_volume_pct: 100,
+            overlay_show_telemetry: false,
+            game_profiles: Vec::new(),
         }
     }
 }

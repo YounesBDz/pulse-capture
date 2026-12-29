@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11Resource, ID3D11Text
 use windows_core::Interface;
 
 use crate::d3d11::D3d11Context;
-use crate::encoder::{EncodedVideoPacket, VideoCodec, VideoEncoderConfig};
+use crate::encoder::{EncodedVideoPacket, EncoderPreset, VideoCodec, VideoEncoderConfig};
 use crate::error::{CaptureError, Result};
 
 const RING_SIZE: usize = 6;
@@ -54,10 +54,16 @@ impl NvencD3d11Encoder {
         // Use HighQuality tuning + P4 preset for smooth local recording (UltraLowLatency shrinks
         // VBV to 1 frame and causes visible motion judder during playback). Keep b_frames=0 for
         // deterministic CFR timestamps and zero decoder reorder stutter at 60/120 FPS.
-        enc_cfg.preset = if cfg.fps >= 90 {
-            Preset::P3
-        } else {
-            Preset::P4
+        enc_cfg.preset = match cfg.preset {
+            EncoderPreset::Performance => Preset::P2,
+            EncoderPreset::Balanced => {
+                if cfg.fps >= 90 {
+                    Preset::P3
+                } else {
+                    Preset::P4
+                }
+            }
+            EncoderPreset::Quality => Preset::P5,
         };
         enc_cfg.tuning = Tuning::HighQuality;
         enc_cfg.profile = match cfg.codec {

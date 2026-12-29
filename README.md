@@ -4,23 +4,23 @@
 
 <br />
 
-**Native Rust game and screen recorder for Windows and Linux.**
-*Native GPU UI (`egui`/`eframe`, no WebView or Electron) · Windows: zero-copy NVENC D3D11 + GPU scaler, AMF/QSV/SW H.264 & HEVC, WGC 120 FPS CFR pacing, crash-safe fMP4, 3-track WASAPI, no DLL injection · Linux: Wayland (XDG Desktop Portal + PipeWire) and X11 (`x11grab`)*
+**Rust game and screen recorder for Windows and Linux.**
+*Native `egui`/`eframe` GPU UI (no WebView or Electron) · Windows: zero-copy NVENC D3D11 + GPU scaling, AMF/QSV/SW H.264 & HEVC, 120 FPS CFR pacing, crash-safe fMP4, 3-track WASAPI, no DLL injection · Linux: Wayland (XDG Portal + PipeWire) and X11 (`x11grab`)*
 
 <br />
 
-[![Rust](https://img.shields.io/badge/Rust-100%25%20Pure%20Native-101216?style=for-the-badge&logo=rust&logoColor=EF4444)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-Native-101216?style=for-the-badge&logo=rust&logoColor=EF4444)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-101216?style=for-the-badge&logoColor=22D3EE)](#download)
 [![Architectures](https://img.shields.io/badge/Arch-x86__64%20%7C%20ARM64-101216?style=for-the-badge&logoColor=22C55E)](#download)
-[![Zero WebView](https://img.shields.io/badge/GUI-Zero%20WebView%20%2F%20Electron-101216?style=for-the-badge&logoColor=22D3EE)](#speed-ram-and-overhead)
+[![Zero WebView](https://img.shields.io/badge/GUI-No%20WebView%20%2F%20Electron-101216?style=for-the-badge&logoColor=22D3EE)](#speed-ram-and-overhead)
 [![GitHub Downloads](https://img.shields.io/github/downloads/YounesBDz/pulse-capture/total?style=for-the-badge&label=Downloads&labelColor=171A21&color=22C55E)](https://github.com/YounesBDz/pulse-capture/releases)
 [![License: MIT / Apache-2.0](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-101216?style=for-the-badge&labelColor=171A21&color=EF4444)](#license)
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.7.1-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.7.1-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20(.AppImage%20%2F%20.deb)-v0.7.1-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.8.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.8.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20(.AppImage%20%2F%20.deb)-v0.8.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -39,11 +39,11 @@
 
 <br /><br />
 
-<img src="assets/readme/ui-real-home.png" alt="Pulse Capture home screen" width="100%" />
+<img src="assets/readme/ui-real-home.png" alt="Pulse Capture main window" width="100%" />
 
 <br /><br />
 
-<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture floating overlay, video player, lossless trimmer, and system tray" width="100%" />
+<img src="assets/readme/ui-real-overlay.png" alt="Pulse Capture overlay, video player, lossless trimmer, and system tray" width="100%" />
 
 </div>
 
@@ -60,7 +60,7 @@
 ## Competitive comparison
 
 <p align="center">
-  <img src="assets/readme/competitive-comparison.png" alt="Pulse Capture v0.7.1 vs OBS Studio, NVIDIA ShadowPlay, Medal.tv, and SteelSeries GG" width="100%" />
+  <img src="assets/readme/competitive-comparison.png" alt="Pulse Capture vs OBS Studio, NVIDIA ShadowPlay, Medal.tv, and SteelSeries GG" width="100%" />
 </p>
 
 ---
@@ -71,7 +71,7 @@
   <img src="assets/readme/speed-ram-comparison.png" alt="Speed, RAM and Overhead Comparison" width="100%" />
 </p>
 
-> Numbers above come from the native Windows x64 Rust release build on an RTX 4050 laptop (`host_bytes = 0`, `12.5 ms` Pause/Resume A/V delta, live 120 Hz moving-source benchmark with NVENC `Tuning::HighQuality`: `298/299` unique frames = `118.7 unique/s`, `1` duplicated, `0.001 ms` packet jitter, `25.9 ms` A/V delta; `21/21` automated unit tests passing). Competitor numbers are typical observed ranges and vary with plugins, scenes, and replay buffer length. Windows requires zero external binaries; Linux uses system `gst-launch-1.0`/PipeWire (Wayland) or `ffmpeg` (X11/playback).
+> Measured on a Windows 11 x64 RTX 4050 laptop (144 Hz display, release build): `host_bytes = 0` on NVENC, `119.1` unique FPS at 120 FPS target (`0.001 ms` max packet jitter, `30.0 ms` A/V delta), `38.5 ms` A/V delta after Pause/Resume, and 35/35 automated tests passing plus 4 live hardware tests verified with `ffprobe`. Competitor ranges vary by plugins, scenes, and replay buffer length. Windows needs no external binaries. Linux uses system `gst-launch-1.0`/PipeWire (Wayland) or `ffmpeg` (X11/playback).
 
 ---
 
@@ -116,31 +116,29 @@ flowchart LR
 
 ## Download
 
-All installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and listed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/SHA256SUMS.txt).
+Installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and checksummed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer / Package | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.7.1-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC, crash-safe fMP4, 3-track audio (Game + Discord + Mic), `<10 MB` Discord export, clipboard copy, bookmarks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.7.1-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, 3-track WASAPI |
-| **Linux (Universal)** | x86_64 (`amd64`) | [PulseCapture-0.7.1-Linux-x86_64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Linux-x86_64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Linux-x86_64.deb) | Universal `.AppImage` or `.deb`. Wayland capture uses XDG Desktop Portal + PipeWire (`gst-launch-1.0` + `gstreamer1-plugin-pipewire`); X11 capture, replay, and playback use `ffmpeg` |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.7.1-Linux-aarch64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Linux-aarch64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/PulseCapture-0.7.1-Linux-aarch64.deb) | Native ARM64 `.AppImage` and `.deb` packages (same Wayland PipeWire / X11 `ffmpeg` runtime requirements) |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.8.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC, crash-safe fMP4, 3-track audio (Game + Discord + Mic), `<10 MB` Discord export, clipboard copy, bookmarks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.8.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, 3-track WASAPI |
+| **Linux (Universal)** | x86_64 (`amd64`) | [PulseCapture-0.8.0-Linux-x86_64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-x86_64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-x86_64.deb) | Universal `.AppImage` or `.deb`. Wayland uses XDG Desktop Portal + PipeWire (`gst-launch-1.0` + `gstreamer1-plugin-pipewire`); X11 capture, replay, and playback use `ffmpeg` |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.8.0-Linux-aarch64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-aarch64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-aarch64.deb) | Native ARM64 `.AppImage` and `.deb` packages (same Wayland PipeWire / X11 `ffmpeg` runtime requirements) |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.7.1/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 
-## What is new in v0.7.1
+## Recent updates
 
-- **Smooth 120 FPS capture & playback pipeline (Windows)**: Sets WGC `MinUpdateInterval` to `1 ms` (logging errors if unsupported), copies each WGC frame into an owned GPU texture ring, paces frames by `system_relative_time_hns` with a 2-frame jitter buffer and exact CFR 90 kHz timestamps, encodes locally with NVENC `Tuning::HighQuality` (`P3/P4`), moves MP4/fMP4 disk writes to an async writer thread, boosts GPU/thread priority, unlocks the built-in preview player to 120 FPS with 1 ms timer pacing, and logs real `unique`, `duplicated`, and `dropped` frame counters.
-- **1-click Discord `< 10 MB` exporter and clipboard file copy (Windows)**: Compresses any clip natively via Windows Media Foundation to fit under Discord's 10 MB cap (zero `ffmpeg` needed) and copies the file to the Windows clipboard (`CF_HDROP`) so you can press `Ctrl+V` straight into Discord, Telegram, or Explorer.
-- **Per-game folders, readable dates, Favorites, and Storage Auto-Cap**: Recordings save as `<GameName>/<GameName>_YYYY-MM-DD_HH-MM-SS_mmm.mp4`, with a Game Filter and `★ Favorite` lock in Gallery. Set a max folder size in *Settings -> Storage* to auto-delete oldest unstarred clips while keeping favorites safe.
-- **Highlight bookmarks (`Alt+M`) on the player timeline (Windows)**: Press `Alt+M` mid-game to drop a highlight marker during recording or Instant Replay (saved to `<clip>.markers.json`). Markers appear as clickable pins on the player scrub bar with a **±10s** trim shortcut.
-- **3-track audio separation (Windows)**: Auto-detects Discord / Vesktop / TeamSpeak via Windows Process Loopback and writes Game/System (Track 1), Voice Chat (Track 2), and Microphone (Track 3) as independent 48 kHz AAC tracks.
-- **Linux Wayland (PipeWire + XDG Desktop Portal) and X11 (`x11grab`) + `.AppImage` builds**: Wayland sessions record via `org.freedesktop.portal.ScreenCast` + PipeWire (`gst-launch-1.0`); X11 sessions continue using `ffmpeg -f x11grab`. Audio metering on Linux reads real `parec` RMS levels or explicitly displays `AUDIO METER UNAVAILABLE` when unavailable. Official `x86_64` and `aarch64` `.AppImage` and `.deb` packages are built on CI.
-- **Background-DRM tolerant Instant Replay (Windows)**: Running Spotify, Netflix, or browser tabs in the background does not shut off Instant Replay (OS-protected DRM video windows themselves remain blanked by Windows WGC as required by the OS).
-- **Includes v0.4.0 – v0.6.0 upgrades (Windows)**: H.265/HEVC with valid `hvcC`, crash-safe Fragmented MP4 (`fMP4`), Start with Windows (`--minimized`), Game-Only Privacy Mode, audio save chimes, and zero-DLL-injection ETW Game FPS counter.
+- **Redesigned 8-screen desktop UI + 5 color themes**: Collapsible sidebar (`Overview`, `Capture Studio`, `Library`, `Clip Editor`, `Audio Mixer`, `Game Profiles`, `Overlay`, `Settings`) with 5 switchable themes (Midnight Indigo, Obsidian Violet, OLED Stealth, Crimson Pro, Crisp Light) and an opt-in Live Preview toggle in Capture Studio.
+- **Encoder selector, quality presets, and hardware MFT probe**: Pick `Auto`, `NVENC`, `AMF/QSV`, or `Software` along with `Performance`, `Balanced`, or `Quality` presets, with live Media Foundation hardware encoder detection badges (`NVENC`, `MF H.264`, `MF HEVC`, `MF AV1`).
+- **Crash-safe fMP4 trimming, duration reading, and shutdown safety**: Lossless trimming now supports both standard MP4 and crash-safe fragmented MP4 (H.264 and HEVC) with `tfdt` rebasing, gallery duration scanning for fMP4, collision-free filenames (never overwrites existing clips), bounded audio buffers in Instant Replay when video stalls, and clean recording finalization on app exit.
+- **120 FPS capture and playback (Windows)**: Uses WGC `1 ms` `MinUpdateInterval`, an owned D3D11 GPU texture ring, `system_relative_time_hns` 2-frame pacing with CFR 90 kHz timestamps, NVENC `Tuning::HighQuality` (`P3/P4`), an async disk writer thread, and a 120 FPS built-in preview player with paused frame-stepping (`-1f` / `+1f`).
+- **Discord `< 10 MB` exporter and clipboard copy (Windows)**: Compresses clips via Windows Media Foundation to fit under Discord's 10 MB limit with no `ffmpeg` needed, and copies the file to the clipboard (`CF_HDROP`) so `Ctrl+V` pastes it straight into Discord or Explorer.
+- **Per-game folders, bookmarks (`Alt+M`), 3-track audio, and Linux Wayland/X11**: Saves clips under `<GameName>/`, supports highlight pins on the Clip Editor timeline, records Game/System + Discord + Mic as separate 48 kHz AAC tracks on Windows, and runs on Linux via Wayland (XDG Portal + PipeWire) or X11 (`x11grab`).
 
-### Platform feature scope
+### Platform support
 
 | Feature | Windows 10/11 | Linux |
 |---|---|---|
@@ -148,7 +146,7 @@ All installers are built on GitHub Actions with [`actions/attest-build-provenanc
 | Capture backend | WGC (D3D11 zero-copy, 120 FPS CFR) | Wayland (XDG Portal + PipeWire via `gst-launch-1.0`) & X11 (`ffmpeg x11grab`) |
 | Hardware encoding | NVENC (x64), AMD AMF / Intel QSV via Media Foundation, software fallback | `x264` via GStreamer / `ffmpeg` |
 | Crash-safe `fMP4` & HEVC | Yes | Standard MP4 (`faststart`) |
-| 3-track WASAPI audio & Discord `<10 MB` export & `CF_HDROP` copy | Yes | PulseAudio/PipeWire single-track capture (Windows-only for `<10 MB` MF export & `CF_HDROP`) |
+| 3-track WASAPI audio, `<10 MB` Discord export, `CF_HDROP` copy | Yes | PulseAudio/PipeWire single-track capture |
 | Real-time audio meter | WASAPI PCM RMS | `parec` PCM RMS (or `AUDIO METER UNAVAILABLE`) |
 | External runtime tools required | None (Windows N/KN needs Media Feature Pack) | `gst-launch-1.0` + `gstreamer1-plugin-pipewire` (Wayland), `ffmpeg` (X11/replay/playback), optional `parec` |
 
@@ -156,9 +154,7 @@ All installers are built on GitHub Actions with [`actions/attest-build-provenanc
 
 ## Troubleshooting and launch flags
 
-On Windows, Pulse Capture tries DirectX 12, then Vulkan, then OpenGL, and finally Microsoft WARP software rendering. GPU and encoder detection runs in the background so older drivers or missing hardware encoders never block the window from opening.
-
-If you need to force a backend or debug startup on another machine:
+On Windows, Pulse Capture tries DirectX 12, then Vulkan, then OpenGL, and finally Microsoft WARP software rendering. GPU and encoder detection run in the background so older drivers or missing hardware encoders do not block the window from opening.
 
 ```powershell
 # Force a specific renderer
@@ -173,8 +169,8 @@ pulse-capture-native.exe --minimized
 pulse-capture-native.exe --allow-multiple
 ```
 
-- **Startup logs**: written to `pulse-capture-startup.log` next to the `.exe` (when writable) and `%LOCALAPPDATA%\PulseCapture\startup.log`. Each log records the app version, Windows build, GPU/driver versions, chosen renderer, and every startup step.
-- **Windows 10/11 N / KN editions**: Pulse Capture uses Windows Media Foundation (`mfplat.dll`). On Windows N/KN, install the **Media Feature Pack** from *Settings -> System -> Optional features*.
+- **Startup logs**: written to `pulse-capture-startup.log` next to the `.exe` (when writable) and `%LOCALAPPDATA%\PulseCapture\startup.log`.
+- **Windows 10/11 N / KN editions**: Pulse Capture uses Windows Media Foundation (`mfplat.dll`). Install the **Media Feature Pack** from *Settings -> System -> Optional features*.
 
 ---
 
@@ -183,10 +179,10 @@ pulse-capture-native.exe --allow-multiple
 Requires Rust stable.
 
 ```bash
-# 1. Build Pulse Capture
+# Build
 cargo build --release -p pulse-capture-native
 
-# 2. Launch Pulse Capture
+# Run
 ./target/release/pulse-capture-native
 ```
 

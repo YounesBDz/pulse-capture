@@ -70,6 +70,116 @@ impl VideoCodec {
     }
 }
 
+/// User-selectable encoder backend preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderPreference {
+    Auto,
+    Nvenc,
+    HardwareMf,
+    Software,
+}
+
+impl EncoderPreference {
+    pub fn from_setting(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "nvenc" => Self::Nvenc,
+            "hw_mf" | "amf" | "qsv" | "mf_hw" => Self::HardwareMf,
+            "software" | "sw" | "cpu" => Self::Software,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Quality vs. speed preset for hardware/software encoders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderPreset {
+    Performance,
+    Balanced,
+    Quality,
+}
+
+impl EncoderPreset {
+    pub fn from_setting(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "performance" | "fast" => Self::Performance,
+            "quality" | "hq" => Self::Quality,
+            _ => Self::Balanced,
+        }
+    }
+}
+
+/// Real hardware encoder probe report discovered via Windows Media Foundation (`MFTEnumEx`).
+#[derive(Debug, Clone, Default)]
+pub struct EncoderProbeReport {
+    pub hw_h264_mft: bool,
+    pub hw_hevc_mft: bool,
+    pub hw_av1_mft: bool,
+    pub sw_h264_mft: bool,
+}
+
+/// Queries Windows Media Foundation (`MFTEnumEx`) for hardware H.264, HEVC, and AV1 MFTs.
+pub fn probe_available_encoders() -> EncoderProbeReport {
+    use windows::Win32::Media::MediaFoundation::{
+        IMFActivate, MF_VERSION, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown, MFStartup,
+        MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+        MFT_ENUM_FLAG_SYNCMFT, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_AV1,
+        MFVideoFormat_H264, MFVideoFormat_HEVC,
+    };
+    use windows::Win32::System::Com::CoTaskMemFree;
+
+    let mf_ok = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
+    if !mf_ok {
+        return EncoderProbeReport::default();
+    }
+
+    let has_mft = |subtype: windows_core::GUID, hw: bool| -> bool {
+        let out_info = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: subtype,
+        };
+        let flags = if hw {
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER
+        } else {
+            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
+        };
+        let mut raw: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count: u32 = 0;
+        let ok = unsafe {
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&out_info),
+                &mut raw,
+                &mut count,
+            )
+        }
+        .is_ok();
+        if !raw.is_null() {
+            unsafe {
+                let slice = std::slice::from_raw_parts_mut(raw, count as usize);
+                for slot in slice.iter_mut() {
+                    let _ = slot.take();
+                }
+                CoTaskMemFree(Some(raw as *const _));
+            }
+        }
+        ok && count > 0
+    };
+
+    let report = EncoderProbeReport {
+        hw_h264_mft: has_mft(MFVideoFormat_H264, true),
+        hw_hevc_mft: has_mft(MFVideoFormat_HEVC, true),
+        hw_av1_mft: has_mft(MFVideoFormat_AV1, true),
+        sw_h264_mft: has_mft(MFVideoFormat_H264, false),
+    };
+
+    unsafe {
+        let _ = MFShutdown();
+    }
+    report
+}
+
 /// Configuration for the video encoder.
 #[derive(Debug, Clone)]
 pub struct VideoEncoderConfig {
@@ -79,6 +189,8 @@ pub struct VideoEncoderConfig {
     pub bitrate_bps: u32,
     pub gop_seconds: u32,
     pub codec: VideoCodec,
+    pub preference: EncoderPreference,
+    pub preset: EncoderPreset,
 }
 
 impl Default for VideoEncoderConfig {
@@ -90,6 +202,8 @@ impl Default for VideoEncoderConfig {
             bitrate_bps: 16_000_000,
             gop_seconds: 2,
             codec: VideoCodec::H264,
+            preference: EncoderPreference::Auto,
+            preset: EncoderPreset::Balanced,
         }
     }
 }
@@ -103,24 +217,30 @@ pub enum UniversalVideoEncoder {
 
 impl UniversalVideoEncoder {
     /// Opens NVENC zero-copy on NVIDIA x64 GPUs, falling back automatically to Media Foundation
-    /// Hardware (AMD AMF / Intel Quick Sync / ARM64) and then Microsoft Software H.264 on any PC.
+    /// Hardware (AMD AMF / Intel Quick Sync / ARM64) and then Microsoft Software H.264 on any PC,
+    /// respecting the user's `EncoderPreference`.
     pub fn new(d3d: &D3d11Context, cfg: &VideoEncoderConfig) -> Result<Self> {
-        let hw_disabled = hw_encoders_disabled();
+        let hw_disabled = hw_encoders_disabled() || cfg.preference == EncoderPreference::Software;
+        let try_nvenc = !hw_disabled
+            && matches!(
+                cfg.preference,
+                EncoderPreference::Auto | EncoderPreference::Nvenc
+            );
 
         #[cfg(target_arch = "x86_64")]
-        if !hw_disabled && d3d.adapter_info.vendor == GpuVendor::Nvidia {
+        if try_nvenc && d3d.adapter_info.vendor == GpuVendor::Nvidia {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 NvencD3d11Encoder::new(d3d, cfg)
             })) {
                 Ok(Ok(enc)) => {
-                    info!(gpu = %d3d.adapter_info.name, "Selected NVIDIA NVENC Zero-Copy D3D11 encoder");
+                    info!(gpu = %d3d.adapter_info.name, preset = ?cfg.preset, "Selected NVIDIA NVENC Zero-Copy D3D11 encoder");
                     return Ok(Self::Nvenc(Box::new(enc)));
                 }
                 Ok(Err(e)) => {
-                    warn!(error = %e, "NVENC unavailable on this NVIDIA GPU; falling back to Media Foundation H.264");
+                    warn!(error = %e, "NVENC unavailable on this NVIDIA GPU; falling back to Media Foundation");
                 }
                 Err(_) => {
-                    warn!("NVENC initialization panicked; falling back to Media Foundation H.264");
+                    warn!("NVENC initialization panicked; falling back to Media Foundation");
                 }
             }
         }
@@ -130,6 +250,7 @@ impl UniversalVideoEncoder {
             gpu = %d3d.adapter_info.name,
             hardware = mf.is_hardware(),
             codec = ?mf.actual_codec(),
+            preference = ?cfg.preference,
             hw_disabled,
             "Selected Windows Media Foundation encoder"
         );
@@ -203,5 +324,58 @@ impl UniversalVideoEncoder {
             Self::Nvenc(e) => e.finish(),
             Self::MediaFoundation(e) => e.finish(last_pts_90k),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoder_preference_and_preset_parse_safely() {
+        assert_eq!(
+            EncoderPreference::from_setting("auto"),
+            EncoderPreference::Auto
+        );
+        assert_eq!(
+            EncoderPreference::from_setting("nvenc"),
+            EncoderPreference::Nvenc
+        );
+        assert_eq!(
+            EncoderPreference::from_setting("hw_mf"),
+            EncoderPreference::HardwareMf
+        );
+        assert_eq!(
+            EncoderPreference::from_setting("software"),
+            EncoderPreference::Software
+        );
+        assert_eq!(
+            EncoderPreference::from_setting("unknown"),
+            EncoderPreference::Auto
+        );
+
+        assert_eq!(
+            EncoderPreset::from_setting("performance"),
+            EncoderPreset::Performance
+        );
+        assert_eq!(
+            EncoderPreset::from_setting("balanced"),
+            EncoderPreset::Balanced
+        );
+        assert_eq!(
+            EncoderPreset::from_setting("quality"),
+            EncoderPreset::Quality
+        );
+        assert_eq!(
+            EncoderPreset::from_setting("invalid"),
+            EncoderPreset::Balanced
+        );
+    }
+
+    #[test]
+    fn mf_encoder_probe_runs_without_panicking() {
+        let report = probe_available_encoders();
+        // Every Windows 10/11 system ships with at least Microsoft's Software H.264 MFT or HW MFT.
+        assert!(report.sw_h264_mft || report.hw_h264_mft);
     }
 }

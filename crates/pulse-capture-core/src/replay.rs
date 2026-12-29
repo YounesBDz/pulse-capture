@@ -83,6 +83,8 @@ impl ReplayRingBuffer {
         has_mic_track: bool,
     ) -> Self {
         let clamped_sec = max_seconds.clamp(10, 1200) as u64;
+        let init_v_cap = (clamped_sec as usize * fps.max(15) as usize).min(8192);
+        let init_a_cap = (clamped_sec as usize * 48).min(4096);
         Self {
             max_duration_90k: clamped_sec * 90_000,
             sps_pps,
@@ -93,18 +95,10 @@ impl ReplayRingBuffer {
             has_audio,
             has_voice_track,
             has_mic_track,
-            video: VecDeque::with_capacity(clamped_sec as usize * fps.max(15) as usize),
-            audio: VecDeque::with_capacity(clamped_sec as usize * 48),
-            voice_audio: VecDeque::with_capacity(if has_voice_track {
-                clamped_sec as usize * 48
-            } else {
-                0
-            }),
-            mic_audio: VecDeque::with_capacity(if has_mic_track {
-                clamped_sec as usize * 48
-            } else {
-                0
-            }),
+            video: VecDeque::with_capacity(init_v_cap),
+            audio: VecDeque::with_capacity(init_a_cap),
+            voice_audio: VecDeque::with_capacity(if has_voice_track { init_a_cap } else { 0 }),
+            mic_audio: VecDeque::with_capacity(if has_mic_track { init_a_cap } else { 0 }),
             bookmarks_90k: VecDeque::new(),
         }
     }
@@ -119,6 +113,7 @@ impl ReplayRingBuffer {
             return;
         }
         self.audio.push_back(pkt);
+        Self::evict_audio_queue(&mut self.audio, self.max_duration_90k);
     }
 
     pub fn push_voice_audio(&mut self, pkt: EncodedAudioPacket) {
@@ -126,6 +121,7 @@ impl ReplayRingBuffer {
             return;
         }
         self.voice_audio.push_back(pkt);
+        Self::evict_audio_queue(&mut self.voice_audio, self.max_duration_90k);
     }
 
     pub fn push_mic_audio(&mut self, pkt: EncodedAudioPacket) {
@@ -133,6 +129,24 @@ impl ReplayRingBuffer {
             return;
         }
         self.mic_audio.push_back(pkt);
+        Self::evict_audio_queue(&mut self.mic_audio, self.max_duration_90k);
+    }
+
+    /// Bounds an audio queue by `max_duration_90k` + 5s slack so RAM never grows unbounded
+    /// even if video capture temporarily stalls (e.g. UAC prompt or minimized window).
+    fn evict_audio_queue(q: &mut VecDeque<EncodedAudioPacket>, max_duration_90k: u64) {
+        let Some(newest_48k) = q.back().map(|a| a.pts_48k) else {
+            return;
+        };
+        let max_48k = ((max_duration_90k as u128 * 48_000) / 90_000u128) as u64 + 48_000 * 5;
+        let cutoff_48k = newest_48k.saturating_sub(max_48k);
+        while let Some(front) = q.front() {
+            if front.pts_48k + front.duration_48k as u64 <= cutoff_48k {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
     }
 
     /// Drops a highlight bookmark at the latest buffered video PTS and returns its relative seconds.

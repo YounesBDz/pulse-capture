@@ -89,7 +89,27 @@ pub fn build_clip_output_path(
     };
 
     fs::create_dir_all(&target_dir)?;
-    Ok(target_dir.join(format!("{file_prefix}_{ts}.{ext}")))
+    Ok(ensure_unique_path(
+        &target_dir,
+        &format!("{file_prefix}_{ts}"),
+        ext,
+    ))
+}
+
+/// Returns `<dir>/<stem>.<ext>` if unused, or `<dir>/<stem>_2.<ext>`, `_3`, etc. so
+/// existing recordings, replays, screenshots, or trims are NEVER silently overwritten.
+pub fn ensure_unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let candidate = dir.join(format!("{stem}_{n}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    first
 }
 
 /// Sidecar path for highlight bookmark timestamps (`<clip>.markers.json`).
@@ -286,13 +306,23 @@ fn read_mp4_meta(path: &Path, size_bytes: u64) -> (Option<f64>, Option<u32>, Opt
     let Ok(mp4_file) = mp4::Mp4Reader::read_header(reader, size_bytes) else {
         return (None, None, None);
     };
-    let dur = mp4_file.duration().as_secs_f64();
+    let mut dur = mp4_file.duration().as_secs_f64();
     let mut dims = (None, None);
+    let mut video_timescale: u32 = 90_000;
     for track in mp4_file.tracks().values() {
         if let Ok(mp4::TrackType::Video) = track.track_type() {
             dims = (Some(track.width() as u32), Some(track.height() as u32));
+            if track.timescale() > 0 {
+                video_timescale = track.timescale();
+            }
             break;
         }
+    }
+    // Crash-safe fragmented MP4 (fMP4) stores duration in `moof` fragments rather than `mvhd`.
+    if dur <= 0.0
+        && let Some(fmp4_dur) = scan_fmp4_duration_sec(path, video_timescale)
+    {
+        dur = fmp4_dur;
     }
     (
         if dur > 0.0 {
@@ -303,6 +333,160 @@ fn read_mp4_meta(path: &Path, size_bytes: u64) -> (Option<f64>, Option<u32>, Opt
         dims.0,
         dims.1,
     )
+}
+
+/// Fast pure-Rust ISO BMFF `moof` duration scanner for crash-safe fragmented MP4 files.
+/// Scans top-level boxes (seeking over `mdat` payloads) and sums Track 1 `trun` durations.
+pub fn scan_fmp4_duration_sec(path: &Path, video_timescale: u32) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut f = File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    let mut pos: u64 = 0;
+    let mut max_end_ticks: u64 = 0;
+    let mut total_ticks: u64 = 0;
+
+    while pos + 8 <= file_len {
+        f.seek(SeekFrom::Start(pos)).ok()?;
+        let mut hdr = [0u8; 8];
+        if f.read_exact(&mut hdr).is_err() {
+            break;
+        }
+        let mut box_size = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let box_type = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let mut hdr_len = 8u64;
+        if box_size == 1 {
+            let mut ext = [0u8; 8];
+            if f.read_exact(&mut ext).is_err() {
+                break;
+            }
+            box_size = u64::from_be_bytes(ext);
+            hdr_len = 16;
+        } else if box_size == 0 {
+            box_size = file_len - pos;
+        }
+        if box_size < hdr_len || pos + box_size > file_len {
+            break;
+        }
+
+        if &box_type == b"moof" && box_size <= 8 * 1024 * 1024 {
+            let body_len = (box_size - hdr_len) as usize;
+            let mut body = vec![0u8; body_len];
+            if f.read_exact(&mut body).is_ok()
+                && let Some((base_dts, dur_sum)) = parse_moof_track1_timing(&body)
+            {
+                total_ticks = total_ticks.saturating_add(dur_sum);
+                max_end_ticks = max_end_ticks.max(base_dts.saturating_add(dur_sum));
+            }
+        }
+        pos += box_size;
+    }
+
+    let ticks = max_end_ticks.max(total_ticks);
+    if ticks == 0 {
+        return None;
+    }
+    Some(ticks as f64 / video_timescale.max(1) as f64)
+}
+
+fn parse_moof_track1_timing(moof_body: &[u8]) -> Option<(u64, u64)> {
+    let mut off = 0usize;
+    while off + 8 <= moof_body.len() {
+        let sz = u32::from_be_bytes(moof_body[off..off + 4].try_into().ok()?) as usize;
+        let ty = &moof_body[off + 4..off + 8];
+        if sz < 8 || off + sz > moof_body.len() {
+            break;
+        }
+        if ty == b"traf" {
+            let traf = &moof_body[off + 8..off + sz];
+            if let Some((tid, base_dts, dur_sum)) = parse_traf_timing(traf)
+                && tid == 1
+            {
+                return Some((base_dts, dur_sum));
+            }
+        }
+        off += sz;
+    }
+    None
+}
+
+fn parse_traf_timing(traf: &[u8]) -> Option<(u32, u64, u64)> {
+    let mut off = 0usize;
+    let mut track_id = 0u32;
+    let mut base_dts = 0u64;
+    let mut dur_sum = 0u64;
+    let mut default_dur = 0u32;
+
+    while off + 8 <= traf.len() {
+        let sz = u32::from_be_bytes(traf[off..off + 4].try_into().ok()?) as usize;
+        let ty = &traf[off + 4..off + 8];
+        if sz < 8 || off + sz > traf.len() {
+            break;
+        }
+        let body = &traf[off + 8..off + sz];
+        match ty {
+            b"tfhd" if body.len() >= 8 => {
+                let flags = u32::from_be_bytes(body[0..4].try_into().ok()?) & 0x00FF_FFFF;
+                track_id = u32::from_be_bytes(body[4..8].try_into().ok()?);
+                let mut cur = 8usize;
+                if (flags & 0x01) != 0 {
+                    cur += 8; // base_data_offset
+                }
+                if (flags & 0x02) != 0 {
+                    cur += 4; // sample_description_index
+                }
+                if (flags & 0x08) != 0 && cur + 4 <= body.len() {
+                    default_dur = u32::from_be_bytes(body[cur..cur + 4].try_into().ok()?);
+                }
+            }
+            b"tfdt" if body.len() >= 8 => {
+                let version = body[0];
+                if version == 1 && body.len() >= 12 {
+                    base_dts = u64::from_be_bytes(body[4..12].try_into().ok()?);
+                } else {
+                    base_dts = u32::from_be_bytes(body[4..8].try_into().ok()?) as u64;
+                }
+            }
+            b"trun" if body.len() >= 8 => {
+                let flags = u32::from_be_bytes(body[0..4].try_into().ok()?) & 0x00FF_FFFF;
+                let count = u32::from_be_bytes(body[4..8].try_into().ok()?);
+                let mut cur = 8usize;
+                if (flags & 0x001) != 0 {
+                    cur += 4; // data_offset
+                }
+                if (flags & 0x004) != 0 {
+                    cur += 4; // first_sample_flags
+                }
+                let has_dur = (flags & 0x100) != 0;
+                let has_size = (flags & 0x200) != 0;
+                let has_flags = (flags & 0x400) != 0;
+                let has_cto = (flags & 0x800) != 0;
+                let per_sample =
+                    (has_dur as usize + has_size as usize + has_flags as usize + has_cto as usize)
+                        * 4;
+                for _ in 0..count {
+                    if cur + per_sample > body.len() {
+                        break;
+                    }
+                    if has_dur {
+                        let d = u32::from_be_bytes(body[cur..cur + 4].try_into().ok()?);
+                        dur_sum = dur_sum.saturating_add(d as u64);
+                    } else {
+                        dur_sum = dur_sum.saturating_add(default_dur as u64);
+                    }
+                    cur += per_sample;
+                }
+            }
+            _ => {}
+        }
+        off += sz;
+    }
+
+    if track_id == 0 {
+        None
+    } else {
+        Some((track_id, base_dts, dur_sum))
+    }
 }
 
 /// Renames a clip safely within its parent directory, preserving its extension and bookmark sidecar.
