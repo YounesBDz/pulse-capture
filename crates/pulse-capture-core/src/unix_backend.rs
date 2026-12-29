@@ -332,6 +332,12 @@ pub mod engine {
 
     struct ActiveUnixSession {
         child: Child,
+        /// True when backed by `gst-launch-1.0 -e` (Wayland PipeWire portal — stop via SIGINT);
+        /// false when backed by `ffmpeg` (X11 x11grab / macOS avfoundation — stop via `q\n`).
+        stop_with_sigint: bool,
+        /// Keeps the XDG Desktop Portal ScreenCast session alive while Wayland recording runs.
+        _portal_stop: Option<Arc<AtomicBool>>,
+        _portal_thread: Option<JoinHandle<()>>,
         meter_stop: Arc<AtomicBool>,
         meter_thread: Option<JoinHandle<()>>,
         output_path: PathBuf,
@@ -640,12 +646,36 @@ pub mod engine {
 
             let clean = settings.clone().sanitized();
             let out_dir = clean.ensure_output_dir()?;
-            ensure_ffmpeg_installed()?;
-
             let output_path = out_dir.join(format!("PulseCapture_{}.mp4", unix_ts()));
-            let child = build_unix_ffmpeg_command(&clean, &output_path, false)
-                .spawn()
-                .map_err(|e| CaptureError::Pipeline(format!("Failed to start ffmpeg: {e}")))?;
+
+            let (child, stop_with_sigint, portal_stop, portal_thread) = {
+                #[cfg(target_os = "linux")]
+                {
+                    if is_wayland_session() {
+                        let (gst_child, p_stop, p_thread) =
+                            start_wayland_pipewire_recording(&clean, &output_path)?;
+                        (gst_child, true, Some(p_stop), Some(p_thread))
+                    } else {
+                        ensure_ffmpeg_installed()?;
+                        let child = build_unix_ffmpeg_command(&clean, &output_path, false)
+                            .spawn()
+                            .map_err(|e| {
+                                CaptureError::Pipeline(format!("Failed to start ffmpeg: {e}"))
+                            })?;
+                        (child, false, None, None)
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    ensure_ffmpeg_installed()?;
+                    let child = build_unix_ffmpeg_command(&clean, &output_path, false)
+                        .spawn()
+                        .map_err(|e| {
+                            CaptureError::Pipeline(format!("Failed to start ffmpeg: {e}"))
+                        })?;
+                    (child, false, None, None)
+                }
+            };
 
             self.counters
                 .fps_tenths
@@ -673,6 +703,9 @@ pub mod engine {
             let path_str = output_path.to_string_lossy().into_owned();
             *guard = Some(ActiveUnixSession {
                 child,
+                stop_with_sigint,
+                _portal_stop: portal_stop,
+                _portal_thread: portal_thread,
                 meter_stop,
                 meter_thread,
                 output_path,
@@ -709,11 +742,21 @@ pub mod engine {
                 let _ = Command::new("kill").args(["-CONT", &pid]).status();
             }
 
-            if let Some(mut stdin) = session.child.stdin.take() {
+            if session.stop_with_sigint {
+                let pid = session.child.id().to_string();
+                let _ = Command::new("kill").args(["-INT", &pid]).status();
+            } else if let Some(mut stdin) = session.child.stdin.take() {
                 let _ = stdin.write_all(b"q\n");
                 let _ = stdin.flush();
             }
             let _ = session.child.wait();
+
+            if let Some(p_stop) = session._portal_stop.take() {
+                p_stop.store(true, Ordering::Relaxed);
+            }
+            if let Some(p_thread) = session._portal_thread.take() {
+                let _ = p_thread.join();
+            }
 
             let extra = session
                 .pause_started
@@ -1054,5 +1097,243 @@ pub mod engine {
                 let _ = fs::remove_file(old);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_wayland_session() -> bool {
+        let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+        let wayland_disp = std::env::var("WAYLAND_DISPLAY").ok();
+        is_wayland_session_from_env(session_type.as_deref(), wayland_disp.as_deref())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_wayland_session_from_env(
+        xdg_session_type: Option<&str>,
+        wayland_display: Option<&str>,
+    ) -> bool {
+        if let Some(st) = xdg_session_type
+            && st.eq_ignore_ascii_case("wayland")
+        {
+            return true;
+        }
+        wayland_display.is_some_and(|w| !w.trim().is_empty())
+    }
+
+    /// Starts a Linux Wayland screen recording via `org.freedesktop.portal.ScreenCast` (`ashpd`)
+    /// + PipeWire (`gst-launch-1.0 -e pipewiresrc fd=<fd> path=<node_id>`).
+    ///
+    /// Keeps the XDG Desktop Portal session alive on a background thread until `portal_stop` is set.
+    #[cfg(target_os = "linux")]
+    fn start_wayland_pipewire_recording(
+        settings: &AppSettings,
+        output: &Path,
+    ) -> Result<(Child, Arc<AtomicBool>, JoinHandle<()>)> {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        use std::os::unix::process::CommandExt;
+
+        let has_gst = Command::new("gst-launch-1.0")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !has_gst {
+            return Err(CaptureError::Pipeline(
+                "Wayland PipeWire recording requires GStreamer (`gst-launch-1.0` + `gstreamer1-plugin-pipewire`)"
+                    .into(),
+            ));
+        }
+
+        let portal_stop = Arc::new(AtomicBool::new(false));
+        let portal_stop_bg = Arc::clone(&portal_stop);
+        let (tx, rx) = crossbeam_channel::bounded::<
+            std::result::Result<(u32, std::os::fd::OwnedFd), String>,
+        >(1);
+        let capture_window = settings.capture_mode == "window";
+
+        let portal_thread = thread::Builder::new()
+            .name("pulse-wayland-portal".into())
+            .spawn(move || {
+                futures_lite::future::block_on(async move {
+                    use ashpd::desktop::PersistMode;
+                    use ashpd::desktop::screencast::{
+                        CursorMode, Screencast, SelectSourcesOptions, SourceType,
+                    };
+
+                    let setup = async {
+                        let proxy = Screencast::new().await.map_err(|e| e.to_string())?;
+                        let session = proxy
+                            .create_session(Default::default())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let sources = if capture_window {
+                            SourceType::Window | SourceType::Monitor
+                        } else {
+                            SourceType::Monitor | SourceType::Window
+                        };
+                        proxy
+                            .select_sources(
+                                &session,
+                                SelectSourcesOptions::default()
+                                    .set_cursor_mode(CursorMode::Embedded)
+                                    .set_sources(sources)
+                                    .set_multiple(false)
+                                    .set_persist_mode(PersistMode::DoNot),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let response = proxy
+                            .start(&session, None, Default::default())
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .response()
+                            .map_err(|e| e.to_string())?;
+                        let node_id = response
+                            .streams()
+                            .first()
+                            .map(|s| s.pipe_wire_node_id())
+                            .ok_or_else(|| {
+                                "XDG Desktop Portal returned no PipeWire streams".to_string()
+                            })?;
+                        let fd = proxy
+                            .open_pipe_wire_remote(&session, Default::default())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok::<_, String>((session, node_id, fd))
+                    }
+                    .await;
+
+                    match setup {
+                        Ok((_session, node_id, fd)) => {
+                            let _ = tx.send(Ok((node_id, fd)));
+                            // Keep `_session` alive until recording stops so PipeWire keeps streaming.
+                            while !portal_stop_bg.load(Ordering::Relaxed) {
+                                thread::sleep(Duration::from_millis(100));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                        }
+                    }
+                });
+            })
+            .map_err(|e| CaptureError::Pipeline(format!("spawn portal thread: {e}")))?;
+
+        let (node_id, owned_fd) = rx
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|_| {
+                CaptureError::Pipeline("Timed out waiting for XDG ScreenCast portal".into())
+            })?
+            .map_err(|e| CaptureError::Pipeline(format!("XDG ScreenCast portal failed: {e}")))?;
+
+        let raw_fd = owned_fd.as_raw_fd();
+        let fps = settings.fps.clamp(15, 120);
+        let kbps = settings.bitrate_mbps.clamp(2, 60) * 1000;
+
+        let mut args: Vec<String> = vec![
+            "-e".into(),
+            "pipewiresrc".into(),
+            format!("fd={raw_fd}"),
+            format!("path={node_id}"),
+            "do-timestamp=true".into(),
+            "keepalive-time=1000".into(),
+            "!".into(),
+            "videoconvert".into(),
+            "!".into(),
+            "videorate".into(),
+            "!".into(),
+        ];
+        if settings.resolution == "1080p" {
+            args.extend([
+                "videoscale".into(),
+                "!".into(),
+                format!("video/x-raw,height=1080,framerate={fps}/1"),
+                "!".into(),
+            ]);
+        } else if settings.resolution == "720p" {
+            args.extend([
+                "videoscale".into(),
+                "!".into(),
+                format!("video/x-raw,height=720,framerate={fps}/1"),
+                "!".into(),
+            ]);
+        } else {
+            args.extend([format!("video/x-raw,framerate={fps}/1"), "!".into()]);
+        }
+        args.extend([
+            "x264enc".into(),
+            "tune=zerolatency".into(),
+            "speed-preset=veryfast".into(),
+            format!("bitrate={kbps}"),
+            format!("key-int-max={}", fps * 2),
+            "!".into(),
+            "video/x-h264,profile=high".into(),
+            "!".into(),
+            "h264parse".into(),
+            "!".into(),
+            "mp4mux".into(),
+            "name=mux".into(),
+            "faststart=true".into(),
+            "!".into(),
+            "filesink".into(),
+            format!("location={}", output.to_string_lossy()),
+        ]);
+
+        if settings.audio_loopback || settings.audio_mic {
+            let src = settings
+                .mic_audio_device_id
+                .as_deref()
+                .or(settings.output_audio_device_id.as_deref())
+                .unwrap_or("default");
+            args.extend([
+                "pulsesrc".into(),
+                format!("device={src}"),
+                "!".into(),
+                "audioconvert".into(),
+                "!".into(),
+                "audioresample".into(),
+                "!".into(),
+                "audio/x-raw,rate=48000,channels=2".into(),
+                "!".into(),
+                "voaacenc".into(),
+                "bitrate=192000".into(),
+                "!".into(),
+                "aacparse".into(),
+                "!".into(),
+                "mux.".into(),
+            ]);
+        }
+
+        let mut cmd = Command::new("gst-launch-1.0");
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Clear FD_CLOEXEC on the PipeWire portal FD in the child process so `pipewiresrc` inherits it.
+        let fd_to_inherit = raw_fd;
+        unsafe {
+            cmd.pre_exec(move || {
+                let flags = libc::fcntl(fd_to_inherit, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd_to_inherit, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
+
+        let child = cmd.spawn().map_err(|e| {
+            portal_stop.store(true, Ordering::Relaxed);
+            CaptureError::Pipeline(format!(
+                "Failed to start gst-launch-1.0 PipeWire pipeline: {e}"
+            ))
+        })?;
+        // Parent can now close its duplicate of the FD once the child has inherited it.
+        let _ = owned_fd.into_raw_fd();
+        unsafe {
+            libc::close(raw_fd);
+        }
+
+        Ok((child, portal_stop, portal_thread))
     }
 }
