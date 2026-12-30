@@ -6,10 +6,15 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+#[cfg(windows)]
+use std::thread;
+use std::thread::JoinHandle;
+#[cfg(windows)]
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::Receiver;
+#[cfg(windows)]
+use crossbeam_channel::Sender;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
 struct PreviewFrame {

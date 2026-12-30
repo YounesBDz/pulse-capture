@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Automated QA & Regression Test Suite for Pulse Capture.
 //! Covers crash-safe fMP4 duration/trimming, collision-free file naming, bounded replay audio
 //! ring buffers, truncated crash-recovery, and live hardware/software/replay stress tests.

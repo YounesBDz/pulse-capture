@@ -18,9 +18,9 @@
 
 <br /><br />
 
-[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.8.0-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-x64-Setup.exe)
-[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.8.0-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-arm64-Setup.exe)
-[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20(.AppImage%20%2F%20.deb)-v0.8.0-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
+[![Windows x64 Installer](https://img.shields.io/badge/⬇%20Windows%20x64%20Installer%20(.exe)-v0.8.1-EF4444?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Windows-x64-Setup.exe)
+[![Windows ARM64 Installer](https://img.shields.io/badge/⬇%20Windows%20ARM64%20Installer%20(.exe)-v0.8.1-22D3EE?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Windows-arm64-Setup.exe)
+[![Linux Installer](https://img.shields.io/badge/⬇%20Linux%20(.AppImage%20%2F%20.deb)-v0.8.1-F59E0B?style=for-the-badge&labelColor=171A21)](#download)
 [![All Releases](https://img.shields.io/badge/All%20Releases-GitHub-22C55E?style=for-the-badge&labelColor=171A21)](https://github.com/YounesBDz/pulse-capture/releases)
 
 <br />
@@ -116,16 +116,16 @@ flowchart LR
 
 ## Download
 
-Installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and checksummed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/SHA256SUMS.txt).
+Installers are built on GitHub Actions with [`actions/attest-build-provenance`](https://github.com/YounesBDz/pulse-capture/attestations) and checksummed in [`SHA256SUMS.txt`](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/SHA256SUMS.txt).
 
 | Platform | Architecture | Installer / Package | Notes |
 |---|---|---|---|
-| **Windows 10/11** | x86_64 | [PulseCapture-0.8.0-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC, crash-safe fMP4, 3-track audio (Game + Discord + Mic), `<10 MB` Discord export, clipboard copy, bookmarks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
-| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.8.0-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, 3-track WASAPI |
-| **Linux (Universal)** | x86_64 (`amd64`) | [PulseCapture-0.8.0-Linux-x86_64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-x86_64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-x86_64.deb) | Universal `.AppImage` or `.deb`. Wayland uses XDG Desktop Portal + PipeWire (`gst-launch-1.0` + `gstreamer1-plugin-pipewire`); X11 capture, replay, and playback use `ffmpeg` |
-| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.8.0-Linux-aarch64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-aarch64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/PulseCapture-0.8.0-Linux-aarch64.deb) | Native ARM64 `.AppImage` and `.deb` packages (same Wayland PipeWire / X11 `ffmpeg` runtime requirements) |
+| **Windows 10/11** | x86_64 | [PulseCapture-0.8.1-Windows-x64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Windows-x64-Setup.exe) | NSIS installer. H.264 & HEVC, crash-safe fMP4, 3-track audio (Game + Discord + Mic), `<10 MB` Discord export, clipboard copy, bookmarks, DX12/Vulkan/OpenGL/WARP fallback, static VC++ runtime |
+| **Windows 11 on ARM** | ARM64 | [PulseCapture-0.8.1-Windows-arm64-Setup.exe](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Windows-arm64-Setup.exe) | NSIS installer. Native ARM64 DX12 / WARP UI, H.264/HEVC Media Foundation, crash-safe fMP4, 3-track WASAPI |
+| **Linux (Universal)** | x86_64 (`amd64`) | [PulseCapture-0.8.1-Linux-x86_64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Linux-x86_64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Linux-x86_64.deb) | Universal `.AppImage` or `.deb`. Wayland uses XDG Desktop Portal + PipeWire (`gst-launch-1.0` + `gstreamer1-plugin-pipewire`); X11 capture, replay, and playback use `ffmpeg` |
+| **Linux on ARM** | ARM64 (`arm64`) | [PulseCapture-0.8.1-Linux-aarch64.AppImage](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Linux-aarch64.AppImage) · [.deb](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/PulseCapture-0.8.1-Linux-aarch64.deb) | Native ARM64 `.AppImage` and `.deb` packages (same Wayland PipeWire / X11 `ffmpeg` runtime requirements) |
 
-- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.0/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
+- Checksums: [SHA256SUMS.txt](https://github.com/YounesBDz/pulse-capture/releases/download/v0.8.1/SHA256SUMS.txt) · [All Releases](https://github.com/YounesBDz/pulse-capture/releases)
 
 ---
 

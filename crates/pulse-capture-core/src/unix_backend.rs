@@ -1157,16 +1157,11 @@ pub mod engine {
             .spawn(move || {
                 futures_lite::future::block_on(async move {
                     use ashpd::desktop::PersistMode;
-                    use ashpd::desktop::screencast::{
-                        CursorMode, Screencast, SelectSourcesOptions, SourceType,
-                    };
+                    use ashpd::desktop::screencast::{CursorMode, Screencast, SourceType};
 
                     let setup = async {
                         let proxy = Screencast::new().await.map_err(|e| e.to_string())?;
-                        let session = proxy
-                            .create_session(Default::default())
-                            .await
-                            .map_err(|e| e.to_string())?;
+                        let session = proxy.create_session().await.map_err(|e| e.to_string())?;
                         let sources = if capture_window {
                             SourceType::Window | SourceType::Monitor
                         } else {
@@ -1175,16 +1170,16 @@ pub mod engine {
                         proxy
                             .select_sources(
                                 &session,
-                                SelectSourcesOptions::default()
-                                    .set_cursor_mode(CursorMode::Embedded)
-                                    .set_sources(sources)
-                                    .set_multiple(false)
-                                    .set_persist_mode(PersistMode::DoNot),
+                                CursorMode::Embedded,
+                                sources,
+                                false,
+                                None,
+                                PersistMode::DoNot,
                             )
                             .await
                             .map_err(|e| e.to_string())?;
                         let response = proxy
-                            .start(&session, None, Default::default())
+                            .start(&session, None)
                             .await
                             .map_err(|e| e.to_string())?
                             .response()
@@ -1197,7 +1192,7 @@ pub mod engine {
                                 "XDG Desktop Portal returned no PipeWire streams".to_string()
                             })?;
                         let fd = proxy
-                            .open_pipe_wire_remote(&session, Default::default())
+                            .open_pipe_wire_remote(&session)
                             .await
                             .map_err(|e| e.to_string())?;
                         Ok::<_, String>((session, node_id, fd))
