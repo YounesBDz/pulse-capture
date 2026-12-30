@@ -14,18 +14,20 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaBuffer, IMFSample, IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-    MFSTARTUP_NOSOCKET, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
+    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFSample, IMFTransform,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdown, MFStartup,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::VARIANT;
 use windows_core::Interface;
 
 use crate::d3d11::{D3d11Context, GpuNv12Converter};
@@ -74,6 +76,7 @@ impl MfH264Encoder {
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)? };
 
         let init = (|| -> Result<Self> {
+            let gop_frames = (fps * cfg.gop_seconds.max(1)).max(1);
             let mut actual_codec = VideoCodec::H264;
             let (mft, is_hardware, sps_pps_cache, out_buffer_size, provides_samples) =
                 if try_hardware && cfg.codec == VideoCodec::Hevc {
@@ -84,6 +87,7 @@ impl MfH264Encoder {
                         height,
                         fps,
                         cfg.bitrate_bps,
+                        gop_frames,
                     ) {
                         actual_codec = VideoCodec::Hevc;
                         hevc_ok
@@ -94,6 +98,7 @@ impl MfH264Encoder {
                         height,
                         fps,
                         cfg.bitrate_bps,
+                        gop_frames,
                     ) {
                         h264_hw
                     } else {
@@ -104,6 +109,7 @@ impl MfH264Encoder {
                             height,
                             fps,
                             cfg.bitrate_bps,
+                            gop_frames,
                         )?
                     }
                 } else if try_hardware {
@@ -114,6 +120,7 @@ impl MfH264Encoder {
                         height,
                         fps,
                         cfg.bitrate_bps,
+                        gop_frames,
                     ) {
                         Ok(ok) => ok,
                         Err(hw_err) => {
@@ -128,11 +135,20 @@ impl MfH264Encoder {
                                 height,
                                 fps,
                                 cfg.bitrate_bps,
+                                gop_frames,
                             )?
                         }
                     }
                 } else {
-                    configure_mf_mft(false, VideoCodec::H264, width, height, fps, cfg.bitrate_bps)?
+                    configure_mf_mft(
+                        false,
+                        VideoCodec::H264,
+                        width,
+                        height,
+                        fps,
+                        cfg.bitrate_bps,
+                        gop_frames,
+                    )?
                 };
 
             // Try GPU BGRA->NV12 converter first (cuts bandwidth by 62.5% & removes 100% of CPU pixel math).
@@ -487,12 +503,27 @@ fn configure_mf_mft(
     height: u32,
     fps: u32,
     bitrate_bps: u32,
+    gop_frames: u32,
 ) -> Result<(IMFTransform, bool, Vec<u8>, u32, bool)> {
     let mft = create_video_mft(hardware, codec)?;
     let subtype = match codec {
         VideoCodec::H264 => MFVideoFormat_H264,
         VideoCodec::Hevc => MFVideoFormat_HEVC,
     };
+
+    // Enforce deterministic 2-second GOP, zero B-frames, and low-latency mode on AMD AMF,
+    // Intel Quick Sync, and Microsoft Software H.264 MFTs so Instant Replay always has a
+    // recent IDR keyframe and A/V stays tightly locked.
+    if let Ok(codec_api) = mft.cast::<ICodecAPI>() {
+        let gop_val = VARIANT::from(gop_frames.max(1));
+        let zero_b = VARIANT::from(0u32);
+        let low_lat = VARIANT::from(true);
+        unsafe {
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop_val);
+            let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero_b);
+            let _ = codec_api.SetValue(&CODECAPI_AVEncCommonLowLatency, &low_lat);
+        }
+    }
 
     let out_type = unsafe { MFCreateMediaType()? };
     unsafe {
